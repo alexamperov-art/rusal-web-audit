@@ -35,6 +35,14 @@ func (TLSAudit) Name() string { return tlsAuditName }
 // Переменная подменяется только в тестах.
 var tlsAuditRoots *x509.CertPool
 
+// roots — корни для проверки цепочки: cfg.RootCAs (системные + -ca-file), иначе тестовая переменная tlsAuditRoots, иначе системное хранилище.
+func (a *tlsAuditor) roots() *x509.CertPool {
+	if a.cfg.RootCAs != nil {
+		return a.cfg.RootCAs
+	}
+	return tlsAuditRoots
+}
+
 // certExpirySoon — порог предупреждения об истечении сертификата.
 const certExpirySoon = 30 * 24 * time.Hour
 
@@ -49,6 +57,7 @@ type tlsAuditor struct {
 	cfg    Config
 	res    *model.CheckResult
 	now    time.Time
+	bo     *backoffTracker
 }
 
 func portAllowed(target model.Target, port int) bool {
@@ -93,12 +102,13 @@ func (a *tlsAuditor) add(port int, f model.Finding) {
 func (TLSAudit) Run(ctx context.Context, target model.Target, cfg Config) (res model.CheckResult) {
 	start := time.Now()
 	res = model.CheckResult{Module: tlsAuditName, Status: model.CheckOK, Findings: []model.Finding{}, Services: []model.ServiceInfo{}}
-	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
+	bo := &backoffTracker{}
+	defer func() { bo.apply(&res); res.DurationMs = time.Since(start).Milliseconds() }()
 	if target.Host == "" {
 		res.Status, res.Error = model.CheckError, "у цели не задан хост"
 		return res
 	}
-	a := &tlsAuditor{target: target, cfg: cfg, res: &res, now: time.Now()}
+	a := &tlsAuditor{target: target, cfg: cfg, res: &res, now: time.Now(), bo: bo}
 	switch strings.ToLower(target.Scheme) {
 	case "https":
 		if !portAllowed(target, target.TargetPort) {
@@ -139,7 +149,7 @@ func (a *tlsAuditor) handshake(ctx context.Context, port int, minV, maxV uint16)
 		minV = tls.VersionTLS10
 	}
 	// InsecureSkipVerify нужен, чтобы гарантированно получить сертификат и цепочку; проверка — вручную ниже.
-	tc := tls.Client(conn, &tls.Config{ServerName: tlsServerName(a.target.Host), InsecureSkipVerify: true, MinVersion: minV, MaxVersion: maxV}) // #nosec G402
+	tc := tls.Client(conn, &tls.Config{RootCAs: a.roots(), ServerName: tlsServerName(a.target.Host), InsecureSkipVerify: true, MinVersion: minV, MaxVersion: maxV}) // #nosec G402
 	_ = tc.SetDeadline(time.Now().Add(to))
 	if err := tc.HandshakeContext(ctx); err != nil {
 		return nil, err
@@ -327,7 +337,7 @@ func (a *tlsAuditor) checkCertificate(ctx context.Context, port int, st *tls.Con
 	if now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
 		vt = leaf.NotBefore.Add(leaf.NotAfter.Sub(leaf.NotBefore) / 2)
 	}
-	_, verr := leaf.Verify(x509.VerifyOptions{Roots: tlsAuditRoots, Intermediates: inter, CurrentTime: vt})
+	_, verr := leaf.Verify(x509.VerifyOptions{Roots: a.roots(), Intermediates: inter, CurrentTime: vt})
 	if verr != nil {
 		var ua x509.UnknownAuthorityError
 		var sre x509.SystemRootsError
@@ -389,7 +399,7 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 	}
 	client := &http.Client{
 		Timeout:       a.timeout(),
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: a.timeout()},
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: a.timeout(), TLSClientConfig: &tls.Config{RootCAs: a.roots(), MinVersion: tls.VersionTLS10}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.NormalizedURL, nil)
@@ -400,6 +410,9 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 	req.Header.Set("User-Agent", uaOf(a.cfg))
 	req.Header.Set("Accept", "*/*")
 	resp, err := client.Do(req)
+	if a.bo != nil {
+		a.bo.note429(a.cfg, resp)
+	}
 	if err != nil {
 		a.res.Status, a.res.Error = model.CheckError, "цель недоступна по HTTP: "+err.Error()
 		return
@@ -416,37 +429,71 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 		Recommendation:    "Перевести сервис на HTTPS (TLS 1.2/1.3), настроить постоянный редирект HTTP→HTTPS и HSTS; доступ по HTTP закрыть или ограничить.",
 	})
 
-	if !portAllowed(t, httpsStdPort) {
-		a.note(fmt.Sprintf("Порт %d не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена", httpsStdPort))
-		return
-	}
-	if t.TargetPort == httpsStdPort {
+	httpsPorts := httpsPortsFor(t)
+	if len(httpsPorts) == 0 {
+		if t.HTTPSPort > 0 {
+			a.note(fmt.Sprintf("HTTPS-порт %d из CSV не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена", t.HTTPSPort))
+		} else {
+			a.note(fmt.Sprintf("Порт %d не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена", httpsStdPort))
+		}
 		return
 	}
 	state, why := classifyHTTPSRedirect(t, resp)
 	if why != "" {
 		a.note(why)
 	}
-	ok, derr := a.auditPort(ctx, httpsStdPort)
-	if !ok {
-		if derr != nil {
-			var df dialFailure
-			if errors.As(derr, &df) {
-				a.note(fmt.Sprintf("HTTPS на порту %d недоступен: %v", httpsStdPort, derr))
+	for _, hp := range httpsPorts {
+		ok, derr := a.auditPort(ctx, hp)
+		if !ok {
+			if derr != nil {
+				var df dialFailure
+				if errors.As(derr, &df) {
+					a.note(fmt.Sprintf("HTTPS на порту %d недоступен: %v", hp, derr))
+				}
 			}
+			continue
 		}
-		return
+		if state == noRedirect {
+			title := "HTTP не перенаправляет на HTTPS при доступном HTTPS на порту 443"
+			if hp != httpsStdPort {
+				title = fmt.Sprintf("HTTP не перенаправляет на HTTPS при доступном HTTPS на порту %d", hp)
+			}
+			a.add(t.TargetPort, model.Finding{
+				Component: "HTTP/HTTPS", Title: title,
+				Description: "Сервис доступен по HTTPS, но обращение по HTTP не приводит к редиректу на HTTPS, поэтому пользователи могут продолжать работать без шифрования.",
+				Status:      model.StatusConfirmed, Severity: model.SeverityLow,
+				SeverityRationale: "Защищённый вариант существует, но не принудителен. CVSS не присваивается (нет CVE).",
+				Evidence:          fmt.Sprintf("GET %s -> HTTP %d без редиректа на https; TLS handshake на порту %d выполнен", t.NormalizedURL, resp.StatusCode, hp),
+				Recommendation:    "Настроить постоянный редирект (301/308) с HTTP на HTTPS и включить HSTS.",
+			})
+		}
 	}
-	if state == noRedirect {
-		a.add(t.TargetPort, model.Finding{
-			Component: "HTTP/HTTPS", Title: "HTTP не перенаправляет на HTTPS при доступном HTTPS на порту 443",
-			Description: "Сервис доступен по HTTPS (порт 443), но обращение по HTTP не приводит к редиректу на HTTPS, поэтому пользователи могут продолжать работать без шифрования.",
-			Status:      model.StatusConfirmed, Severity: model.SeverityLow,
-			SeverityRationale: "Защищённый вариант существует, но не принудителен. CVSS не присваивается (нет CVE).",
-			Evidence:          fmt.Sprintf("GET %s -> HTTP %d без редиректа на https; TLS handshake на порту %d выполнен", t.NormalizedURL, resp.StatusCode, httpsStdPort),
-			Recommendation:    "Настроить постоянный редирект (301/308) с HTTP на HTTPS и включить HSTS.",
-		})
+}
+
+// httpsPortsFor выбирает разрешённые HTTPS-порты для http-цели (всегда подмножество AllowedPorts, без порта самой цели):
+//  1. если в CSV задан https_port — только он (и только если он разрешён);
+//  2. иначе стандартный порт 443, если он разрешён;
+//  3. иначе — дополнительные разрешённые порты цели, если их не больше двух (иначе неоднозначно, какой из них HTTPS).
+func httpsPortsFor(t model.Target) []int {
+	if t.HTTPSPort > 0 {
+		if t.HTTPSPort != t.TargetPort && portAllowed(t, t.HTTPSPort) {
+			return []int{t.HTTPSPort}
+		}
+		return nil
 	}
+	if portAllowed(t, httpsStdPort) && t.TargetPort != httpsStdPort {
+		return []int{httpsStdPort}
+	}
+	var extra []int
+	for _, p := range t.AllowedPorts {
+		if p != t.TargetPort && p != httpsStdPort {
+			extra = append(extra, p)
+		}
+	}
+	if len(extra) >= 1 && len(extra) <= 2 {
+		return extra
+	}
+	return nil
 }
 
 // redirectState — результат оценки редиректа HTTP→HTTPS.

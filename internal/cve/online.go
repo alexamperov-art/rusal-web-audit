@@ -80,13 +80,19 @@ var nvdCPE = map[string]string{
 	"nginx": "f5:nginx", "apache_http_server": "apache:http_server", "openssh": "openbsd:openssh", "php": "php:php",
 	"tomcat": "apache:tomcat", "mysql": "oracle:mysql", "mariadb": "mariadb:mariadb", "postgresql": "postgresql:postgresql",
 	"redis": "redis:redis", "python": "python:python", "iis": "microsoft:internet_information_services",
-	"nodejs": "nodejs:node.js",
+	"nodejs":  "nodejs:node.js",
+	"jenkins": "jenkins:jenkins", "grafana": "grafana:grafana", "wordpress": "wordpress:wordpress", "drupal": "drupal:drupal",
+	"mediawiki": "mediawiki:mediawiki", "typo3": "typo3:typo3", "ghost": "ghost:ghost", "squid": "squid-cache:squid",
+	"varnish": "varnish-software:varnish_cache", "jetty": "eclipse:jetty", "ckeditor": "ckeditor:ckeditor",
+	"swagger_ui": "smartbear:swagger-ui",
 }
 
 // osvPkg: product -> (экосистема, имя пакета) в OSV.dev.
 var osvPkg = map[string][2]string{
 	"django": {"PyPI", "django"}, "flask": {"PyPI", "flask"}, "werkzeug": {"PyPI", "werkzeug"},
 	"gunicorn": {"PyPI", "gunicorn"}, "uvicorn": {"PyPI", "uvicorn"}, "express": {"npm", "express"},
+	"jquery": {"npm", "jquery"}, "bootstrap": {"npm", "bootstrap"}, "lodash": {"npm", "lodash"}, "angularjs": {"npm", "angular"},
+	"moment": {"npm", "moment"}, "vue": {"npm", "vue"}, "react": {"npm", "react"},
 }
 
 // cpeFor строит CPE 2.3 ТОЛЬКО из (product, version). OpenSSH 9.2p1 -> версия 9.2, update p1 (так принято в словаре CPE).
@@ -111,7 +117,8 @@ func cpeFor(product string, v Version) (string, bool) {
 type cacheItem struct {
 	Fetched   time.Time `json:"fetched"`
 	Entries   []Entry   `json:"entries"`
-	Truncated bool      `json:"truncated,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"` // устаревшее поле (кэш до шага 6.2)
+	Notes     []string  `json:"notes,omitempty"`     // пометки о неполноте выдачи (пагинация NVD, лимит)
 }
 
 type diskCache struct {
@@ -252,49 +259,53 @@ func (c *onlineClient) doJSON(req *http.Request, out any) error {
 
 var errNotFound = errors.New("not found")
 
-// lookup возвращает онлайн-записи для (product, version). ТОЛЬКО эти два значения попадают в запросы.
-func (c *onlineClient) lookup(ctx context.Context, product string, v Version) ([]Entry, bool, error) {
+// lookup возвращает онлайн-записи для (product, version) и пометки о неполноте ответа.
+// ТОЛЬКО эти два значения попадают в запросы. Неполные и пре-релизные версии сюда не передаются (см. Analyze);
+// дополнительно функция сама отказывается от пре-релизов, чтобы не превратить 1.2.3-rc1 в 1.2.3.
+func (c *onlineClient) lookup(ctx context.Context, product string, v Version) ([]Entry, []string, error) {
+	if v.Pre {
+		return nil, nil, errPrerelease
+	}
 	var all []Entry
-	truncated := false
-	did := false
+	var notes []string
 	if p, ok := osvPkg[product]; ok {
-		did = true
-		es, tr, err := c.cached(ctx, "osv", product, v, func() ([]Entry, bool, error) { return c.osv(ctx, product, p[0], p[1], v) })
+		es, ns, err := c.cached(ctx, "osv", product, v, func() ([]Entry, []string, error) { return c.osv(ctx, product, p[0], p[1], v) })
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		all = append(all, es...)
-		truncated = truncated || tr
+		notes = append(notes, ns...)
 	}
 	if _, ok := nvdCPE[product]; ok {
-		did = true
-		es, tr, err := c.cached(ctx, "nvd", product, v, func() ([]Entry, bool, error) { return c.nvd(ctx, product, v) })
+		es, ns, err := c.cached(ctx, "nvd", product, v, func() ([]Entry, []string, error) { return c.nvd(ctx, product, v) })
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		all = append(all, es...)
-		truncated = truncated || tr
+		notes = append(notes, ns...)
 	}
-	if !did {
-		return nil, false, nil
-	}
-	return all, truncated, nil
+	return all, notes, nil
 }
 
-func (c *onlineClient) cached(ctx context.Context, src, product string, v Version, fetch func() ([]Entry, bool, error)) ([]Entry, bool, error) {
+var errPrerelease = errors.New("пре-релизная версия: точная нормализация для NVD/OSV невозможна")
+
+func (c *onlineClient) cached(ctx context.Context, src, product string, v Version, fetch func() ([]Entry, []string, error)) ([]Entry, []string, error) {
 	key := src + "|" + product + "|" + v.String()
 	if it, ok := c.cache.get(key, c.o.CacheTTL); ok {
-		return it.Entries, it.Truncated, nil
+		return it.Entries, it.Notes, nil
 	}
-	es, tr, err := fetch()
+	es, ns, err := fetch()
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	c.cache.put(key, cacheItem{Fetched: time.Now().UTC(), Entries: es, Truncated: tr})
-	return es, tr, nil
+	c.cache.put(key, cacheItem{Fetched: time.Now().UTC(), Entries: es, Notes: ns})
+	return es, ns, nil
 }
 
 type nvdResponse struct {
+	TotalResults    int `json:"totalResults"`
+	ResultsPerPage  int `json:"resultsPerPage"`
+	StartIndex      int `json:"startIndex"`
 	Vulnerabilities []struct {
 		Cve struct {
 			ID           string `json:"id"`
@@ -315,13 +326,13 @@ type nvdResponse struct {
 	} `json:"vulnerabilities"`
 }
 
-func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]Entry, bool, error) {
+func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]Entry, []string, error) {
 	cpe, ok := cpeFor(product, v)
 	if !ok {
-		return nil, false, nil
+		return nil, nil, nil
 	}
 	if err := nvdWait(ctx, c.o.NVDInterval); err != nil {
-		return nil, false, fmt.Errorf("NVD: %v", err)
+		return nil, nil, fmt.Errorf("NVD: %v", err)
 	}
 	q := url.Values{}
 	q.Set("cpeName", cpe)
@@ -329,14 +340,19 @@ func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]En
 	q.Set("noRejected", "")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.o.NVDBase, "/")+"/rest/json/cves/2.0?"+q.Encode(), nil)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	var resp nvdResponse
 	if err := c.doJSON(req, &resp); err != nil {
 		if errors.Is(err, errNotFound) {
-			return nil, false, nil // CPE нет в словаре NVD — данных нет, это не ошибка
+			return nil, nil, nil // CPE нет в словаре NVD — данных нет, это не ошибка
 		}
-		return nil, false, fmt.Errorf("NVD: %v", err)
+		return nil, nil, fmt.Errorf("NVD: %v", err)
+	}
+	label := DisplayName(product) + " " + v.String()
+	var notes []string
+	if got := resp.StartIndex + len(resp.Vulnerabilities); resp.TotalResults > got {
+		notes = append(notes, fmt.Sprintf("NVD: ответ для %s неполный — обработана только первая страница (%d из %d записей); остальные страницы не загружались, поэтому выдача не охватывает всю базу NVD", label, got, resp.TotalResults))
 	}
 	var out []Entry
 	for _, vu := range resp.Vulnerabilities {
@@ -369,7 +385,8 @@ func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]En
 		out = append(out, Entry{CVE: id, Product: product, CVSS: m.CvssData.BaseScore, Vector: m.CvssData.VectorString,
 			Summary: desc, By: by, Source: SourceNVD})
 	}
-	return topEntries(out)
+	es, more := topEntries(out, "NVD", label)
+	return es, append(notes, more...), nil
 }
 
 func absf(x float64) float64 {
@@ -379,7 +396,8 @@ func absf(x float64) float64 {
 	return x
 }
 
-func topEntries(in []Entry) ([]Entry, bool, error) {
+// topEntries ограничивает выдачу maxOnlinePerComp записями с наибольшим CVSS СРЕДИ ПОЛУЧЕННЫХ (не всей базы).
+func topEntries(in []Entry, src, label string) ([]Entry, []string) {
 	sort.SliceStable(in, func(i, j int) bool {
 		if in[i].CVSS != in[j].CVSS {
 			return in[i].CVSS > in[j].CVSS
@@ -387,9 +405,9 @@ func topEntries(in []Entry) ([]Entry, bool, error) {
 		return in[i].CVE < in[j].CVE
 	})
 	if len(in) > maxOnlinePerComp {
-		return in[:maxOnlinePerComp], true, nil
+		return in[:maxOnlinePerComp], []string{fmt.Sprintf("%s: из полученных записей для %s показаны %d с наибольшим CVSS (получено с CVSS v3.1: %d)", src, label, maxOnlinePerComp, len(in))}
 	}
-	return in, false, nil
+	return in, nil
 }
 
 type osvResponse struct {
@@ -412,26 +430,44 @@ type osvResponse struct {
 	} `json:"vulns"`
 }
 
-func (c *onlineClient) osv(ctx context.Context, product, eco, name string, v Version) ([]Entry, bool, error) {
+// osvVersion возвращает версию для OSV только если её можно передать ТОЧНО: пре-релиз и прочие суффиксы
+// (1.2.3-rc1, 1.2.3+build) не превращаются в стабильную 1.2.3.
+func osvVersion(v Version) (string, bool) {
+	if v.Pre {
+		return "", false
+	}
 	ver := make([]string, len(v.Nums))
 	for i, n := range v.Nums {
 		ver[i] = fmt.Sprint(n)
 	}
+	s := strings.Join(ver, ".")
+	raw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(v.Raw), "v"), "V")
+	if raw != "" && raw != s {
+		return "", false
+	}
+	return s, true
+}
+
+func (c *onlineClient) osv(ctx context.Context, product, eco, name string, v Version) ([]Entry, []string, error) {
+	ver, ok := osvVersion(v)
+	if !ok {
+		return nil, []string{fmt.Sprintf("OSV: запрос для %s %s не выполнялся — версия содержит пре-релизный/сборочный суффикс, точная нормализация невозможна (приведение к стабильной версии исказило бы результат)", DisplayName(product), v.Raw)}, nil
+	}
 	body, _ := json.Marshal(map[string]any{
-		"version": strings.Join(ver, "."),
+		"version": ver,
 		"package": map[string]string{"name": name, "ecosystem": eco},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.o.OSVBase, "/")+"/v1/query", bytes.NewReader(body))
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	var resp osvResponse
 	if err := c.doJSON(req, &resp); err != nil {
 		if errors.Is(err, errNotFound) {
-			return nil, false, nil
+			return nil, nil, nil
 		}
-		return nil, false, fmt.Errorf("OSV: %v", err)
+		return nil, nil, fmt.Errorf("OSV: %v", err)
 	}
 	var out []Entry
 	for _, vu := range resp.Vulns {
@@ -473,5 +509,6 @@ func (c *onlineClient) osv(ctx context.Context, product, eco, name string, v Ver
 		out = append(out, Entry{CVE: id, Product: product, CVSS: score, Vector: vec, Summary: clip(vu.Summary, 240),
 			Fixed: strings.Join(fixed, " / "), Source: SourceOSV})
 	}
-	return topEntries(out)
+	es, notes := topEntries(out, "OSV", DisplayName(product)+" "+ver)
+	return es, notes, nil
 }

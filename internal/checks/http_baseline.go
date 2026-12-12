@@ -30,11 +30,16 @@ var productVersionRe = regexp.MustCompile("([A-Za-z][A-Za-z0-9._-]*)/([0-9][0-9A
 
 const maxRedirects = 5
 
-// Run выполняет проверку. Только GET, тело ответа не анализируется (читается ограниченно).
+// maxBaselineBody — сколько байт тела главной страницы читается для пассивного извлечения версий.
+const maxBaselineBody = 512 * 1024
+
+// Run выполняет проверку. Только GET; тело ответа читается ограниченно (maxBaselineBody) и разбирается
+// пассивно: meta generator, script/link библиотек из белого списка, подпись стандартной страницы ошибки.
 func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (res model.CheckResult) {
 	start := time.Now()
 	res = model.CheckResult{Module: httpBaselineName, Status: model.CheckOK, Findings: []model.Finding{}, Services: []model.ServiceInfo{}}
-	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
+	bo := &backoffTracker{}
+	defer func() { bo.apply(&res); res.DurationMs = time.Since(start).Milliseconds() }()
 
 	if _, err := url.Parse(target.NormalizedURL); err != nil {
 		res.Status, res.Error = model.CheckError, "некорректный URL цели: "+err.Error()
@@ -49,7 +54,7 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 			DisableKeepAlives:     true,
 			TLSHandshakeTimeout:   cfg.Timeout,
 			ResponseHeaderTimeout: cfg.Timeout,
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только для чтения заголовков после отказа проверки сертификата
+			TLSClientConfig:       &tls.Config{RootCAs: cfg.RootCAs, InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только для чтения заголовков после отказа проверки сертификата
 		}
 		return &http.Client{
 			Transport: tr,
@@ -83,7 +88,9 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 		}
 		req.Header.Set("User-Agent", ua)
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-		return client.Do(req)
+		resp, err := client.Do(req)
+		bo.note429(cfg, resp)
+		return resp, err
 	}
 
 	resp, err := doGet(newClient(false))
@@ -98,7 +105,7 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 		return res
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBaselineBody))
 
 	if insecureRetry {
 		res.Status = model.CheckPartial
@@ -185,6 +192,32 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 	disclose("X-Powered-By", resp.Header.Get("X-Powered-By"))
 	disclose("X-AspNet-Version", resp.Header.Get("X-AspNet-Version"))
 	disclose("X-AspNetMvc-Version", resp.Header.Get("X-AspNetMvc-Version"))
+
+	// --- Пассивные компоненты: дополнительные заголовки, HTML главной страницы, страница ошибки ---
+	var comps []detected
+	for _, d := range headerComponents(resp.Header) {
+		comps = append(comps, d)
+		if d.Header == "" {
+			continue // X-AspNet-Version / X-AspNetMvc-Version уже описаны находкой выше
+		}
+		add(model.Finding{
+			Component: d.Product, Version: d.Version,
+			Title:             "Раскрытие версии ПО в заголовке " + d.Header,
+			Description:       "Ответ сообщает название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
+			Status:            model.StatusConfirmed,
+			Severity:          model.SeverityLow,
+			SeverityRationale: "Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).",
+			Evidence:          mkEv(d.Header + ": " + resp.Header.Get(d.Header)),
+			Recommendation:    "Убрать или обобщить заголовок " + d.Header + " на сервере/прокси (например, proxy_hide_header / Header unset / настройка приложения).",
+		})
+	}
+	if isHTMLResponse(resp.Header.Get("Content-Type"), body) {
+		comps = append(comps, htmlComponents(body)...)
+	}
+	comps = append(comps, errorPageComponents(resp.StatusCode, body)...)
+	for _, d := range comps {
+		res.Components = append(res.Components, d.component(finalPort))
+	}
 
 	// --- Security headers ---
 	isRedirect := resp.StatusCode >= 300 && resp.StatusCode < 400

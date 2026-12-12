@@ -21,6 +21,7 @@ type scopedFetcher struct {
 	follow bool // следовать редиректам внутри scope
 
 	insecure        bool
+	bo              *backoffTracker
 	certFallback    bool
 	blockedRedirect string
 	redirectLimit   bool
@@ -30,7 +31,7 @@ func (f *scopedFetcher) client() *http.Client {
 	tr := &http.Transport{
 		Proxy: nil, DisableKeepAlives: true,
 		TLSHandshakeTimeout: f.cfg.Timeout, ResponseHeaderTimeout: f.cfg.Timeout,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: f.insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только чтение после отказа проверки сертификата
+		TLSClientConfig: &tls.Config{RootCAs: f.cfg.RootCAs, InsecureSkipVerify: f.insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только чтение после отказа проверки сертификата
 	}
 	return &http.Client{
 		Transport: tr, Timeout: f.cfg.Timeout,
@@ -63,7 +64,11 @@ func (f *scopedFetcher) get(ctx context.Context, rawURL string, maxBody int64) (
 		}
 		req.Header.Set("User-Agent", uaOf(f.cfg))
 		req.Header.Set("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
-		return f.client().Do(req)
+		resp, err := f.client().Do(req)
+		if f.bo != nil {
+			f.bo.note429(f.cfg, resp)
+		}
+		return resp, err
 	}
 	resp, err := do()
 	if err != nil && !f.insecure && strings.EqualFold(f.target.Scheme, "https") && isCertError(err) {

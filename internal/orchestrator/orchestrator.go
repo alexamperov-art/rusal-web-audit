@@ -3,6 +3,7 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,6 +29,39 @@ type Config struct {
 	// CVE — настройки стадии cve_lookup (пост-обработка после всех проверок; нулевое значение = выключено).
 	// Онлайн-режим отправляет наружу строго (product, version) — никаких данных о целях.
 	CVE cve.Options
+	// RootCAs — доверенные корни TLS (системные + сертификаты из -ca-file); nil — системное хранилище.
+	RootCAs *x509.CertPool
+	// CAFile — путь к PEM-файлу дополнительного доверенного CA (для сведений).
+	CAFile string
+	// Progress — необязательный обработчик событий хода сканирования (Web UI). Вызывается из разных горутин,
+	// должен быть потокобезопасным и быстрым. Сканирование он не меняет.
+	Progress func(ProgressEvent)
+}
+
+// Виды событий ProgressEvent.
+const (
+	ProgressTargetStart = "target_start"
+	ProgressModuleStart = "module_start"
+	ProgressModuleDone  = "module_done"
+	ProgressTargetDone  = "target_done"
+)
+
+// ProgressEvent — событие хода сканирования (без сетевых данных: только имена, статусы и счётчики).
+type ProgressEvent struct {
+	Kind       string `json:"kind"`
+	Target     string `json:"target"` // нормализованный URL
+	Slug       string `json:"slug"`
+	Module     string `json:"module,omitempty"`
+	Status     string `json:"status,omitempty"` // модуль: ok|partial|error|skipped; цель: ok|partial|failed
+	Findings   int    `json:"findings"`
+	Services   int    `json:"services"`
+	DurationMs int64  `json:"duration_ms"`
+}
+
+func (c Config) emit(e ProgressEvent) {
+	if c.Progress != nil {
+		c.Progress(e)
+	}
 }
 
 // Жёсткий потолок частоты запросов (требование пользователя, Шаг 4.1): не более 2 запросов в секунду на хост.
@@ -88,15 +122,20 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 	started := time.Now()
 	mods := cfg.Registry.All()
 	cfg.logf("[старт] %s (порты: %v, модулей: %d)", target.NormalizedURL, target.AllowedPorts, len(mods))
+	slug := target.Slug()
+	cfg.emit(ProgressEvent{Kind: ProgressTargetStart, Target: target.NormalizedURL, Slug: slug})
 
-	ccfg := checks.Config{Timeout: cfg.RequestTimeout, Limiter: lim, UserAgent: cfg.UserAgent}
+	ccfg := checks.Config{Timeout: cfg.RequestTimeout, Limiter: lim, UserAgent: cfg.UserAgent, RootCAs: cfg.RootCAs, CAFile: cfg.CAFile}
 	results := make([]model.CheckResult, len(mods))
 	var wg sync.WaitGroup
 	for i, m := range mods {
 		wg.Add(1)
 		go func(i int, m checks.Check) {
 			defer wg.Done()
+			cfg.emit(ProgressEvent{Kind: ProgressModuleStart, Target: target.NormalizedURL, Slug: slug, Module: m.Name(), Status: "running"})
 			results[i] = runModule(ctx, m, target, ccfg, cfg.ModuleTimeout)
+			cfg.emit(ProgressEvent{Kind: ProgressModuleDone, Target: target.NormalizedURL, Slug: slug, Module: m.Name(), Status: results[i].Status,
+				Findings: len(results[i].Findings), Services: len(results[i].Services), DurationMs: results[i].DurationMs})
 			cfg.logf("[модуль] %s: %s -> %s (находок: %d, %d мс)", target.NormalizedURL, m.Name(), results[i].Status, len(results[i].Findings), results[i].DurationMs)
 		}(i, m)
 	}
@@ -116,9 +155,18 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 	okish := 0
 	problems := 0
 	svcIdx := map[string]int{}
+	compSeen := map[string]bool{}
 	for _, r := range results {
 		rep.ChecksExecuted = append(rep.ChecksExecuted, r.Module)
 		all = append(all, r.Findings...)
+		for _, c := range r.Components {
+			k := fmt.Sprintf("%d|%s|%s|%s", c.Port, strings.ToLower(c.Product), c.Version, c.Basis)
+			if compSeen[k] {
+				continue
+			}
+			compSeen[k] = true
+			rep.Components = append(rep.Components, c)
+		}
 		for _, s := range r.Services {
 			if s.Version == "" {
 				s.Version = "unknown"
@@ -181,6 +229,8 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 			problems++
 		}
 		cfg.logf("[модуль] %s: %s -> %s (находок: %d, %d мс)", target.NormalizedURL, cve.Module, cres.Status, len(cr.Findings), cres.DurationMs)
+		cfg.emit(ProgressEvent{Kind: ProgressModuleDone, Target: target.NormalizedURL, Slug: slug, Module: cve.Module, Status: cres.Status,
+			Findings: len(cr.Findings), DurationMs: cres.DurationMs})
 	}
 	rep.Findings = DedupSort(all)
 	for _, f := range rep.Findings {
@@ -198,6 +248,8 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 	rep.FinishedAt = fin.UTC()
 	rep.DurationMs = fin.Sub(started).Milliseconds()
 	cfg.logf("[готово] %s: %s, находок: %d, %d мс", target.NormalizedURL, rep.Status, len(rep.Findings), rep.DurationMs)
+	cfg.emit(ProgressEvent{Kind: ProgressTargetDone, Target: target.NormalizedURL, Slug: slug, Status: rep.Status,
+		Findings: len(rep.Findings), Services: len(rep.Services), DurationMs: rep.DurationMs})
 	return rep
 }
 

@@ -268,7 +268,7 @@ func probePort(ctx context.Context, target model.Target, cfg Config, port int) p
 		if err := cfg.Wait(ctx); err == nil {
 			if c2, derr := dial(ctx, target.Host, port, to); derr == nil {
 				stop2 := context.AfterFunc(ctx, func() { _ = c2.Close() })
-				tc := tls.Client(c2, &tls.Config{InsecureSkipVerify: true, ServerName: tlsServerName(target.Host)}) // #nosec G402 — только идентификация TLS-службы
+				tc := tls.Client(c2, &tls.Config{RootCAs: cfg.RootCAs, InsecureSkipVerify: true, ServerName: tlsServerName(target.Host)}) // #nosec G402 — только идентификация TLS-службы
 				_ = tc.SetDeadline(time.Now().Add(minDur(tcpProbeWait, to)))
 				herr := tc.HandshakeContext(ctx)
 				if herr == nil {

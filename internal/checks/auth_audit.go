@@ -128,7 +128,8 @@ func passwordForms(body string) []pwForm {
 func (AuthAudit) Run(ctx context.Context, target model.Target, cfg Config) (res model.CheckResult) {
 	start := time.Now()
 	res = model.CheckResult{Module: authAuditName, Status: model.CheckOK, Findings: []model.Finding{}, Services: []model.ServiceInfo{}}
-	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
+	bo := &backoffTracker{}
+	defer func() { bo.apply(&res); res.DurationMs = time.Since(start).Milliseconds() }()
 	lim := func(s string, partial bool) {
 		res.Limitation = joinLim(res.Limitation, s)
 		if partial && res.Status == model.CheckOK {
@@ -136,7 +137,7 @@ func (AuthAudit) Run(ctx context.Context, target model.Target, cfg Config) (res 
 		}
 	}
 
-	f := &scopedFetcher{target: target, cfg: cfg, follow: true}
+	f := &scopedFetcher{target: target, cfg: cfg, follow: true, bo: bo}
 	resp, body, err := f.get(ctx, target.NormalizedURL, authMaxBody)
 	if err != nil {
 		res.Status, res.Error = model.CheckError, "цель недоступна: "+err.Error()

@@ -3,7 +3,9 @@ package checks
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,10 @@ type Config struct {
 	Timeout   time.Duration      // таймаут одного сетевого запроса
 	Limiter   *ratelimit.Limiter // общий лимитер цели; модуль обязан вызывать Wait перед КАЖДЫМ запросом
 	UserAgent string
+	// RootCAs — доверенные корни для TLS-соединений сканера (системные + -ca-file). nil — системное хранилище.
+	RootCAs *x509.CertPool
+	// CAFile — путь к PEM-файлу дополнительного CA (только для сведений; пул уже в RootCAs).
+	CAFile string
 }
 
 // Wait — удобная обёртка над лимитером (nil-безопасная).
@@ -90,6 +96,29 @@ func (r *Registry) Get(name string) (Check, bool) {
 	defer r.mu.RUnlock()
 	c, ok := r.byName[name]
 	return c, ok
+}
+
+// Subset возвращает новый реестр только с указанными модулями (порядок — как в исходном реестре).
+// Пустой список — копия всего реестра; неизвестное имя — ошибка (область проверки не расширяется молча).
+func (r *Registry) Subset(names []string) (*Registry, error) {
+	want := map[string]bool{}
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if _, ok := r.Get(n); !ok {
+			return nil, fmt.Errorf("неизвестный модуль %q (доступны: %s)", n, strings.Join(r.Names(), ", "))
+		}
+		want[n] = true
+	}
+	out := NewRegistry()
+	for _, c := range r.All() {
+		if len(want) == 0 || want[c.Name()] {
+			out.MustRegister(c)
+		}
+	}
+	return out, nil
 }
 
 // DefaultRegistry — реестр со всеми реализованными модулями.

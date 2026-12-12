@@ -1,0 +1,10 @@
+# артефакты сборки и данные
+bin/
+out/
+reports/
+.git
+.gitignore
+*.tar.gz
+*.pdf
+docs/tcp_banner_step2.*
+examples/sample-report*/
