@@ -1,0 +1,4 @@
+name,url,owner
+Портал,https://example.com,IT
+API,http://app.example.org:8080/,Dev
+Личный кабинет,https://portal.example.net/login,Dev

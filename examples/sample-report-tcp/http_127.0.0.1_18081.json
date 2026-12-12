@@ -1,0 +1,299 @@
+{
+  "target": {
+    "raw_url": "http://127.0.0.1:18081/",
+    "normalized_url": "http://127.0.0.1:18081/",
+    "scheme": "http",
+    "host": "127.0.0.1",
+    "target_port": 18081,
+    "allowed_ports": [
+      18021,
+      18022,
+      18081,
+      18082,
+      18099
+    ]
+  },
+  "status": "ok",
+  "started_at": "2026-12-12T05:07:35.42557648Z",
+  "finished_at": "2026-12-12T05:07:37.729085503Z",
+  "duration_ms": 2303,
+  "checks_executed": [
+    "http_baseline",
+    "tcp_banner"
+  ],
+  "check_results": [
+    {
+      "module": "http_baseline",
+      "status": "ok",
+      "findings": [
+        {
+          "id": "HB-b6420a7ea2",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "BaseHTTP",
+          "version": "0.6",
+          "title": "Раскрытие версии ПО в заголовке Server",
+          "description": "Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
+          "status": "confirmed",
+          "severity": "low",
+          "severity_rationale": "Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5",
+          "recommendation": "Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.",
+          "module": "http_baseline",
+          "observed_at": "2026-12-12T05:07:35.827116374Z"
+        },
+        {
+          "id": "HB-9151ae4589",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP security headers",
+          "title": "Отсутствует заголовок X-Content-Type-Options",
+          "description": "Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).",
+          "status": "confirmed",
+          "severity": "low",
+          "severity_rationale": "Ослабляет защиту от XSS через подмену типа содержимого; эксплуатация требует дополнительных условий. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует",
+          "recommendation": "Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.",
+          "module": "http_baseline",
+          "observed_at": "2026-12-12T05:07:35.827116374Z"
+        },
+        {
+          "id": "HB-bab3c27a10",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP security headers",
+          "title": "Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)",
+          "description": "HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.",
+          "status": "confirmed",
+          "severity": "low",
+          "severity_rationale": "Требует действий пользователя и наличия чувствительных действий на странице. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют",
+          "recommendation": "Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors 'self'.",
+          "module": "http_baseline",
+          "observed_at": "2026-12-12T05:07:35.827116374Z"
+        }
+      ],
+      "services": [
+        {
+          "port": 18081,
+          "protocol": "tcp",
+          "service": "http",
+          "version": "BaseHTTP/0.6",
+          "basis": "HTTP-заголовок Server",
+          "state": "open"
+        }
+      ],
+      "duration_ms": 401
+    },
+    {
+      "module": "tcp_banner",
+      "status": "ok",
+      "findings": [
+        {
+          "id": "TCP-ca8e59fccb",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "vsFTPd (порт 18021/tcp)",
+          "title": "Доступен незашифрованный протокол FTP",
+          "description": "Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.",
+          "status": "confirmed",
+          "severity": "medium",
+          "severity_rationale": "Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).",
+          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+          "recommendation": "Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.",
+          "module": "tcp_banner",
+          "observed_at": "2026-12-12T05:07:35.626846945Z"
+        },
+        {
+          "id": "TCP-e634276ab7",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "vsFTPd (порт 18021/tcp)",
+          "title": "Раскрытие версии сетевой службы в TCP-баннере",
+          "description": "Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
+          "status": "confirmed",
+          "severity": "info",
+          "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
+          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+          "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
+          "module": "tcp_banner",
+          "observed_at": "2026-12-12T05:07:35.626846945Z"
+        },
+        {
+          "id": "TCP-52d49f91d0",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "OpenSSH_8.9p1 (порт 18022/tcp)",
+          "title": "Раскрытие версии сетевой службы в TCP-баннере",
+          "description": "Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
+          "status": "confirmed",
+          "severity": "info",
+          "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
+          "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3\"",
+          "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
+          "module": "tcp_banner",
+          "observed_at": "2026-12-12T05:07:36.026736951Z"
+        }
+      ],
+      "services": [
+        {
+          "port": 18021,
+          "protocol": "tcp",
+          "service": "ftp",
+          "version": "vsFTPd 3.0.5",
+          "basis": "TCP banner: 220 vsFTPd 3.0.5",
+          "state": "open"
+        },
+        {
+          "port": 18022,
+          "protocol": "tcp",
+          "service": "ssh",
+          "version": "OpenSSH 8.9p1",
+          "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3",
+          "state": "open"
+        },
+        {
+          "port": 18081,
+          "protocol": "tcp",
+          "service": "http",
+          "version": "BaseHTTP/0.6",
+          "basis": "HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5",
+          "state": "open"
+        },
+        {
+          "port": 18099,
+          "protocol": "tcp",
+          "service": "unknown",
+          "version": "unknown",
+          "basis": "TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды не дали ответа",
+          "state": "open"
+        }
+      ],
+      "limitation": "проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью",
+      "duration_ms": 2303
+    }
+  ],
+  "services": [
+    {
+      "port": 18021,
+      "protocol": "tcp",
+      "service": "ftp",
+      "version": "vsFTPd 3.0.5",
+      "basis": "TCP banner: 220 vsFTPd 3.0.5",
+      "state": "open"
+    },
+    {
+      "port": 18022,
+      "protocol": "tcp",
+      "service": "ssh",
+      "version": "OpenSSH 8.9p1",
+      "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3",
+      "state": "open"
+    },
+    {
+      "port": 18081,
+      "protocol": "tcp",
+      "service": "http",
+      "version": "BaseHTTP/0.6",
+      "basis": "HTTP-заголовок Server; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5",
+      "state": "open"
+    },
+    {
+      "port": 18099,
+      "protocol": "tcp",
+      "service": "unknown",
+      "version": "unknown",
+      "basis": "TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды не дали ответа",
+      "state": "open"
+    }
+  ],
+  "findings": [
+    {
+      "id": "TCP-ca8e59fccb",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "vsFTPd (порт 18021/tcp)",
+      "title": "Доступен незашифрованный протокол FTP",
+      "description": "Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.",
+      "status": "confirmed",
+      "severity": "medium",
+      "severity_rationale": "Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).",
+      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+      "recommendation": "Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.",
+      "module": "tcp_banner",
+      "observed_at": "2026-12-12T05:07:35.626846945Z"
+    },
+    {
+      "id": "HB-b6420a7ea2",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "BaseHTTP",
+      "version": "0.6",
+      "title": "Раскрытие версии ПО в заголовке Server",
+      "description": "Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5",
+      "recommendation": "Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T05:07:35.827116374Z"
+    },
+    {
+      "id": "HB-9151ae4589",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "title": "Отсутствует заголовок X-Content-Type-Options",
+      "description": "Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Ослабляет защиту от XSS через подмену типа содержимого; эксплуатация требует дополнительных условий. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует",
+      "recommendation": "Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T05:07:35.827116374Z"
+    },
+    {
+      "id": "HB-bab3c27a10",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "title": "Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)",
+      "description": "HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Требует действий пользователя и наличия чувствительных действий на странице. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют",
+      "recommendation": "Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors 'self'.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T05:07:35.827116374Z"
+    },
+    {
+      "id": "TCP-52d49f91d0",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "OpenSSH_8.9p1 (порт 18022/tcp)",
+      "title": "Раскрытие версии сетевой службы в TCP-баннере",
+      "description": "Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
+      "status": "confirmed",
+      "severity": "info",
+      "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
+      "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3\"",
+      "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
+      "module": "tcp_banner",
+      "observed_at": "2026-12-12T05:07:36.026736951Z"
+    },
+    {
+      "id": "TCP-e634276ab7",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "vsFTPd (порт 18021/tcp)",
+      "title": "Раскрытие версии сетевой службы в TCP-баннере",
+      "description": "Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
+      "status": "confirmed",
+      "severity": "info",
+      "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
+      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+      "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
+      "module": "tcp_banner",
+      "observed_at": "2026-12-12T05:07:35.626846945Z"
+    }
+  ],
+  "limitations": [
+    "tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью"
+  ],
+  "summary_counts": {
+    "info": 2,
+    "low": 3,
+    "medium": 1
+  }
+}

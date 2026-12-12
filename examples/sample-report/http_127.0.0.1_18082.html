@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Отчёт: http://127.0.0.1:18082/</title>
+<style>
+:root{--bg:#f5f6f8;--fg:#1c2330;--muted:#5d6879;--card:#fff;--line:#dde1e8;--critical:#8b0000;--high:#d93025;--medium:#e8710a;--low:#b59a00;--info:#4a6fa5}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:1100px;margin:0 auto}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}h3{font-size:16px;margin:0 0 6px}
+.muted{color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.badges span,.badge{display:inline-block;padding:2px 9px;border-radius:12px;color:#fff;font-size:12px;font-weight:600;margin:0 6px 4px 0}
+.critical{background:var(--critical)}.high{background:var(--high)}.medium{background:var(--medium)}.low{background:var(--low)}.info{background:var(--info)}
+.ok{background:#1e8e3e}.partial{background:#e8710a}.failed{background:#d93025}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:#eef0f4;font-size:13px}
+code,pre{font-family:Consolas,Menlo,monospace;font-size:13px;background:#f0f2f6;border-radius:4px}
+pre{padding:8px 10px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+code{padding:1px 4px}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:4px 12px;font-size:14px}
+.kv div:nth-child(odd){color:var(--muted)}
+a{color:#1a56c4}
+ul{margin:6px 0 6px 20px;padding:0}
+</style>
+</head>
+<body><div class="wrap">
+<h1>Отчёт по цели: http://127.0.0.1:18082/</h1>
+<div class="muted">Статус сканирования: <span class="badge failed">ошибка</span> · начало 12.12.2026 11:51:57 (UTC&#43;7) · длительность 0 мс</div>
+
+<h2>Сводка</h2>
+<div class="card badges">
+<span class="critical">Критическая: 0</span><span class="high">Высокая: 0</span><span class="medium">Средняя: 0</span><span class="low">Низкая: 0</span><span class="info">Информационная: 0</span>
+<div class="kv" style="margin-top:8px">
+<div>Хост</div><div>127.0.0.1</div>
+<div>Порт цели</div><div>18082</div>
+<div>Разрешённые порты</div><div>18082</div>
+<div>Выполненные модули</div><div>http_baseline</div>
+</div>
+</div>
+
+<h2>Обнаруженные службы</h2>
+<div class="card muted">Службы не обнаружены.</div>
+
+<h2>Находки (0)</h2>
+<div class="card muted">Находок нет.</div>
+
+<h2>Ограничения и ошибки</h2>
+<div class="card"><ul><li>http_baseline: ошибка — цель недоступна: Get &#34;http://127.0.0.1:18082/&#34;: dial tcp 127.0.0.1:18082: connect: connection refused</li></ul></div>
+
+
+<h2>Результаты модулей</h2>
+<table><tr><th>Модуль</th><th>Статус</th><th>Находок</th><th>Время, мс</th><th>Примечание</th></tr>
+<tr><td>http_baseline</td><td>error</td><td>0</td><td>0</td><td>цель недоступна: Get &#34;http://127.0.0.1:18082/&#34;: dial tcp 127.0.0.1:18082: connect: connection refused</td></tr>
+</table>
+<p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов. Безопасный режим: без эксплуатации, подбора паролей и нагрузки.</p>
+</div></body></html>

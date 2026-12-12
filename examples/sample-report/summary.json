@@ -1,0 +1,105 @@
+{
+  "generated_at": "2026-12-12T04:51:57.568699387Z",
+  "source_file": "t.txt",
+  "port_filter": {
+    "mode": "url_only",
+    "ports": null,
+    "raw": ""
+  },
+  "total_targets": 2,
+  "succeeded_targets": 1,
+  "failed_targets": 1,
+  "total_findings_by_severity": {
+    "low": 3
+  },
+  "targets": [
+    {
+      "url": "http://127.0.0.1:18081/",
+      "host": "127.0.0.1",
+      "port": 18081,
+      "status": "ok",
+      "report_slug": "http_127.0.0.1_18081",
+      "findings_by_severity": {
+        "low": 3
+      },
+      "total_findings": 3,
+      "services": [
+        {
+          "port": 18081,
+          "protocol": "tcp",
+          "service": "http",
+          "version": "BaseHTTP/0.6",
+          "basis": "HTTP-заголовок Server",
+          "state": "open"
+        }
+      ],
+      "duration_ms": 0
+    },
+    {
+      "url": "http://127.0.0.1:18082/",
+      "host": "127.0.0.1",
+      "port": 18082,
+      "status": "failed",
+      "report_slug": "http_127.0.0.1_18082",
+      "findings_by_severity": {},
+      "total_findings": 0,
+      "services": [],
+      "duration_ms": 0,
+      "limitations": [
+        "http_baseline: ошибка — цель недоступна: Get \"http://127.0.0.1:18082/\": dial tcp 127.0.0.1:18082: connect: connection refused"
+      ],
+      "error": "http_baseline: ошибка — цель недоступна: Get \"http://127.0.0.1:18082/\": dial tcp 127.0.0.1:18082: connect: connection refused"
+    }
+  ],
+  "top_priorities": [
+    {
+      "id": "HB-b6420a7ea2",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "BaseHTTP",
+      "version": "0.6",
+      "title": "Раскрытие версии ПО в заголовке Server",
+      "description": "Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5",
+      "recommendation": "Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T04:51:57.568603871Z"
+    },
+    {
+      "id": "HB-9151ae4589",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "title": "Отсутствует заголовок X-Content-Type-Options",
+      "description": "Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Ослабляет защиту от XSS через подмену типа содержимого; эксплуатация требует дополнительных условий. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует",
+      "recommendation": "Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T04:51:57.568603871Z"
+    },
+    {
+      "id": "HB-bab3c27a10",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "title": "Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)",
+      "description": "HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Требует действий пользователя и наличия чувствительных действий на странице. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют",
+      "recommendation": "Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors 'self'.",
+      "module": "http_baseline",
+      "observed_at": "2026-12-12T04:51:57.568603871Z"
+    }
+  ],
+  "limitations": [
+    "Сканер выполняет только безопасные проверки (без эксплуатации, подбора паролей и нагрузки); отсутствие находки не доказывает отсутствие уязвимости.",
+    "CVSS v3.1 присваивается только находкам с CVE; для конфигурационных нарушений указана критичность с обоснованием.",
+    "Статус «потенциальная уязвимость» означает, что требуется ручная верификация.",
+    "http://127.0.0.1:18082/: цель не просканирована (http_baseline: ошибка — цель недоступна: Get \"http://127.0.0.1:18082/\": dial tcp 127.0.0.1:18082: connect: connection refused)"
+  ]
+}

@@ -1,0 +1,440 @@
+// Package orchestrator запускает модули проверок по целям и собирает отчёты.
+package orchestrator
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"rusal-web-audit/internal/checks"
+	"rusal-web-audit/internal/model"
+	"rusal-web-audit/internal/ratelimit"
+)
+
+// Config — параметры оркестратора.
+type Config struct {
+	Registry       *checks.Registry // nil -> checks.DefaultRegistry()
+	RequestTimeout time.Duration    // таймаут одного запроса (передаётся модулям)
+	ModuleTimeout  time.Duration    // жёсткий таймаут на модуль целиком (по умолчанию 3*RequestTimeout)
+	RPS            float64          // лимит запросов в секунду НА ХОСТ (в RunBatch общий для всех целей хоста; <=0 — без лимита)
+	Concurrency    int              // сколько целей одновременно (по умолчанию 3)
+	UserAgent      string
+	UseNmap        bool             // передать модулям разрешение использовать nmap -sV
+	PortFilter     model.PortFilter // попадает в сводный отчёт
+	Logf           func(format string, args ...any)
+}
+
+func (c Config) logf(format string, args ...any) {
+	if c.Logf != nil {
+		c.Logf(format, args...)
+	}
+}
+
+func (c Config) withDefaults() Config {
+	if c.Registry == nil {
+		c.Registry = checks.DefaultRegistry()
+	}
+	if c.RequestTimeout <= 0 {
+		c.RequestTimeout = 10 * time.Second
+	}
+	if c.ModuleTimeout <= 0 {
+		c.ModuleTimeout = 3 * c.RequestTimeout
+	}
+	if c.Concurrency <= 0 {
+		c.Concurrency = 3
+	}
+	if c.PortFilter.Mode == "" {
+		c.PortFilter.Mode = model.PortModeURLOnly
+	}
+	return c
+}
+
+// RunTarget запускает все зарегистрированные модули параллельно и собирает отчёт.
+// Ошибка одного модуля не ломает отчёт: она фиксируется в CheckResults и Limitations.
+func RunTarget(ctx context.Context, target model.Target, cfg Config) model.TargetReport {
+	return runTarget(ctx, target, cfg, nil)
+}
+
+// runTarget — реализация RunTarget; lim — общий лимитер хоста (nil — создать новый на цель).
+func runTarget(ctx context.Context, target model.Target, cfg Config, lim *ratelimit.Limiter) model.TargetReport {
+	cfg = cfg.withDefaults()
+	if lim == nil {
+		lim = ratelimit.New(cfg.RPS)
+	}
+	started := time.Now()
+	mods := cfg.Registry.All()
+	cfg.logf("[старт] %s (порты: %v, модулей: %d)", target.NormalizedURL, target.AllowedPorts, len(mods))
+
+	ccfg := checks.Config{Timeout: cfg.RequestTimeout, Limiter: lim, UserAgent: cfg.UserAgent, UseNmap: cfg.UseNmap}
+	results := make([]model.CheckResult, len(mods))
+	var wg sync.WaitGroup
+	for i, m := range mods {
+		wg.Add(1)
+		go func(i int, m checks.Check) {
+			defer wg.Done()
+			results[i] = runModule(ctx, m, target, ccfg, cfg.ModuleTimeout)
+			cfg.logf("[модуль] %s: %s -> %s (находок: %d, %d мс)", target.NormalizedURL, m.Name(), results[i].Status, len(results[i].Findings), results[i].DurationMs)
+		}(i, m)
+	}
+	wg.Wait()
+
+	rep := model.TargetReport{
+		Target:         target,
+		StartedAt:      started.UTC(),
+		ChecksExecuted: []string{},
+		CheckResults:   results,
+		Services:       []model.ServiceInfo{},
+		Findings:       []model.Finding{},
+		Limitations:    []string{},
+		SummaryCounts:  map[model.Severity]int{},
+	}
+	var all []model.Finding
+	okish := 0
+	problems := 0
+	svcIdx := map[string]int{}
+	for _, r := range results {
+		rep.ChecksExecuted = append(rep.ChecksExecuted, r.Module)
+		all = append(all, r.Findings...)
+		for _, s := range r.Services {
+			if s.Version == "" {
+				s.Version = "unknown"
+			}
+			k := fmt.Sprintf("%d/%s", s.Port, s.Protocol)
+			if i, ok := svcIdx[k]; ok {
+				rep.Services[i] = mergeService(rep.Services[i], s)
+				continue
+			}
+			svcIdx[k] = len(rep.Services)
+			rep.Services = append(rep.Services, s)
+		}
+		sort.SliceStable(rep.Services, func(i, j int) bool {
+			if rep.Services[i].Port != rep.Services[j].Port {
+				return rep.Services[i].Port < rep.Services[j].Port
+			}
+			return rep.Services[i].Protocol < rep.Services[j].Protocol
+		})
+		switch r.Status {
+		case model.CheckOK, model.CheckPartial:
+			okish++
+		}
+		if r.Status != model.CheckOK {
+			problems++
+		}
+		switch {
+		case r.Error != "":
+			rep.Limitations = append(rep.Limitations, fmt.Sprintf("%s: ошибка — %s", r.Module, r.Error))
+		case r.Limitation != "":
+			rep.Limitations = append(rep.Limitations, fmt.Sprintf("%s: %s", r.Module, r.Limitation))
+		case r.Status != model.CheckOK:
+			rep.Limitations = append(rep.Limitations, fmt.Sprintf("%s: модуль завершился со статусом %q", r.Module, r.Status))
+		}
+	}
+	if len(mods) == 0 {
+		rep.Limitations = append(rep.Limitations, "не зарегистрировано ни одного модуля проверок")
+	}
+	rep.Findings = DedupSort(all)
+	for _, f := range rep.Findings {
+		rep.SummaryCounts[f.Severity]++
+	}
+	switch {
+	case okish == 0:
+		rep.Status = model.TargetFailed
+	case problems > 0:
+		rep.Status = model.TargetPartial
+	default:
+		rep.Status = model.TargetOK
+	}
+	fin := time.Now()
+	rep.FinishedAt = fin.UTC()
+	rep.DurationMs = fin.Sub(started).Milliseconds()
+	cfg.logf("[готово] %s: %s, находок: %d, %d мс", target.NormalizedURL, rep.Status, len(rep.Findings), rep.DurationMs)
+	return rep
+}
+
+// moduleGrace — сколько ждать возврата частичного результата после истечения таймаута модуля.
+const moduleGrace = 1 * time.Second
+
+// runModule запускает модуль с таймаутом и recover; гарантированно возвращается по таймауту,
+// даже если модуль игнорирует контекст.
+func runModule(ctx context.Context, m checks.Check, target model.Target, ccfg checks.Config, timeout time.Duration) model.CheckResult {
+	mctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	start := time.Now()
+	done := make(chan model.CheckResult, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- model.CheckResult{Module: m.Name(), Status: model.CheckError,
+					Error: fmt.Sprintf("паника в модуле: %v", p)}
+			}
+		}()
+		done <- m.Run(mctx, target, ccfg)
+	}()
+	var res model.CheckResult
+	select {
+	case res = <-done:
+	case <-mctx.Done():
+		// Даём модулю короткое окно, чтобы вернуть уже собранный частичный результат.
+		grace := time.NewTimer(moduleGrace)
+		select {
+		case res = <-done:
+			grace.Stop()
+		case <-grace.C:
+			reason := "превышен таймаут модуля"
+			if ctx.Err() != nil {
+				reason = "выполнение отменено"
+			}
+			res = model.CheckResult{Module: m.Name(), Status: model.CheckError, Error: reason}
+		}
+	}
+	if res.Module == "" {
+		res.Module = m.Name()
+	}
+	if res.Findings == nil {
+		res.Findings = []model.Finding{}
+	}
+	if res.Services == nil {
+		res.Services = []model.ServiceInfo{}
+	}
+	if res.DurationMs == 0 {
+		res.DurationMs = time.Since(start).Milliseconds()
+	}
+	return res
+}
+
+// DedupSort объединяет дубли по (TargetURL, Component, Title) и сортирует по критичности.
+// При объединении свидетельства и модули сохраняются, берутся более строгие Status и Severity,
+// непустые CVE/CVSS не теряются.
+func DedupSort(in []model.Finding) []model.Finding {
+	type key struct{ t, c, title string }
+	idx := map[key]int{}
+	out := make([]model.Finding, 0, len(in))
+	for _, f := range in {
+		k := key{f.TargetURL, f.Component, f.Title}
+		if i, ok := idx[k]; ok {
+			out[i] = mergeFindings(out[i], f)
+			continue
+		}
+		idx[k] = len(out)
+		out = append(out, f)
+	}
+	SortFindings(out)
+	return out
+}
+
+func statusRank(s model.FindingStatus) int {
+	switch s {
+	case model.StatusConfirmed:
+		return 3
+	case model.StatusPotential:
+		return 2
+	case model.StatusInfo:
+		return 1
+	}
+	return 0
+}
+
+func joinUnique(a, b, sep string) string {
+	if b == "" {
+		return a
+	}
+	if a == "" {
+		return b
+	}
+	for _, p := range strings.Split(a, sep) {
+		if strings.TrimSpace(p) == strings.TrimSpace(b) {
+			return a
+		}
+	}
+	if strings.Contains(a, b) {
+		return a
+	}
+	return a + sep + b
+}
+
+// mergeFindings сливает две находки об одной проблеме на одном объекте.
+func mergeFindings(a, b model.Finding) model.Finding {
+	base, other := a, b
+	if b.Severity.Weight() > a.Severity.Weight() {
+		base, other = b, a
+	}
+	m := base
+	m.Evidence = joinUnique(a.Evidence, b.Evidence, "\n---\n")
+	m.Module = joinUnique(a.Module, b.Module, ", ")
+	if statusRank(other.Status) > statusRank(m.Status) {
+		m.Status = other.Status
+	}
+	if m.Severity.Weight() < other.Severity.Weight() {
+		m.Severity = other.Severity
+	}
+	seen := map[string]bool{}
+	var cves []string
+	for _, c := range append(append([]string{}, a.CVE...), b.CVE...) {
+		if !seen[c] {
+			seen[c] = true
+			cves = append(cves, c)
+		}
+	}
+	m.CVE = cves
+	if m.CVSSv31 == nil || (other.CVSSv31 != nil && *other.CVSSv31 > *m.CVSSv31) {
+		if other.CVSSv31 != nil {
+			m.CVSSv31 = other.CVSSv31
+			m.CVSSSource = other.CVSSSource
+		}
+	}
+	if m.CVSSSource == "" {
+		m.CVSSSource = other.CVSSSource
+	}
+	if m.Version == "" {
+		m.Version = other.Version
+	}
+	return m
+}
+
+// SortFindings: критичность (убыв.), подтверждённые выше потенциальных, затем по названию.
+func SortFindings(fs []model.Finding) {
+	rank := func(s model.FindingStatus) int {
+		switch s {
+		case model.StatusConfirmed:
+			return 0
+		case model.StatusPotential:
+			return 1
+		case model.StatusInfo:
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(fs, func(i, j int) bool {
+		a, b := fs[i], fs[j]
+		if a.Severity.Weight() != b.Severity.Weight() {
+			return a.Severity.Weight() > b.Severity.Weight()
+		}
+		if rank(a.Status) != rank(b.Status) {
+			return rank(a.Status) < rank(b.Status)
+		}
+		if a.TargetURL != b.TargetURL {
+			return a.TargetURL < b.TargetURL
+		}
+		if a.Component != b.Component {
+			return a.Component < b.Component
+		}
+		return a.Title < b.Title
+	})
+}
+
+const topPrioritiesLimit = 20
+
+// RunBatch прогоняет все цели (не более cfg.Concurrency одновременно) и строит сводный отчёт.
+// Порядок отчётов соответствует порядку целей.
+func RunBatch(ctx context.Context, targets []model.Target, sourceFile string, cfg Config) ([]model.TargetReport, model.SummaryReport) {
+	cfg = cfg.withDefaults()
+	reports := make([]model.TargetReport, len(targets))
+	// Один лимитер на хост: несколько целей на одном хосте/прокси не умножают RPS.
+	limiters := map[string]*ratelimit.Limiter{}
+	for _, t := range targets {
+		h := strings.ToLower(t.Host)
+		if limiters[h] == nil {
+			limiters[h] = ratelimit.New(cfg.RPS)
+		}
+	}
+	sem := make(chan struct{}, cfg.Concurrency)
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, t model.Target) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			reports[i] = runTarget(ctx, t, cfg, limiters[strings.ToLower(t.Host)])
+		}(i, t)
+	}
+	wg.Wait()
+	return reports, BuildSummary(reports, sourceFile, cfg.PortFilter)
+}
+
+// BuildSummary агрегирует отчёты по целям в сводный.
+func BuildSummary(reports []model.TargetReport, sourceFile string, pf model.PortFilter) model.SummaryReport {
+	if pf.Mode == "" {
+		pf.Mode = model.PortModeURLOnly
+	}
+	s := model.SummaryReport{
+		GeneratedAt:             time.Now().UTC(),
+		SourceFile:              sourceFile,
+		PortFilter:              pf,
+		TotalTargets:            len(reports),
+		TotalFindingsBySeverity: map[model.Severity]int{},
+		Targets:                 []model.TargetSummaryRow{},
+		TopPriorities:           []model.Finding{},
+		Limitations: []string{
+			"Сканер выполняет только безопасные проверки (без эксплуатации, подбора паролей и нагрузки); отсутствие находки не доказывает отсутствие уязвимости.",
+			"CVSS v3.1 присваивается только находкам с CVE; для конфигурационных нарушений указана критичность с обоснованием.",
+			"Статус «потенциальная уязвимость» означает, что требуется ручная верификация.",
+		},
+	}
+	var prio []model.Finding
+	for _, r := range reports {
+		row := model.TargetSummaryRow{
+			URL: r.Target.NormalizedURL, Host: r.Target.Host, Port: r.Target.TargetPort,
+			Status: r.Status, ReportSlug: r.Target.Slug(),
+			FindingsBySev: map[model.Severity]int{}, TotalFindings: len(r.Findings),
+			Services: r.Services, DurationMs: r.DurationMs, Limitations: r.Limitations,
+		}
+		for k, v := range r.SummaryCounts {
+			row.FindingsBySev[k] = v
+			s.TotalFindingsBySeverity[k] += v
+		}
+		if r.Status == model.TargetFailed {
+			s.FailedTargets++
+			if len(r.Limitations) > 0 {
+				row.Error = r.Limitations[0]
+			}
+			s.Limitations = append(s.Limitations, fmt.Sprintf("%s: цель не просканирована (%s)", r.Target.NormalizedURL, row.Error))
+		} else {
+			s.SucceededTargets++
+			if r.Status == model.TargetPartial {
+				s.Limitations = append(s.Limitations, fmt.Sprintf("%s: проверка выполнена не полностью (%d ограничений, см. отчёт цели)", r.Target.NormalizedURL, len(r.Limitations)))
+			}
+		}
+		s.Targets = append(s.Targets, row)
+		for _, f := range r.Findings {
+			if f.Severity != model.SeverityInfo && (f.Status == model.StatusConfirmed || f.Status == model.StatusPotential) {
+				prio = append(prio, f)
+			}
+		}
+	}
+	SortFindings(prio)
+	if len(prio) > topPrioritiesLimit {
+		prio = prio[:topPrioritiesLimit]
+	}
+	if prio != nil {
+		s.TopPriorities = prio
+	}
+	return s
+}
+
+func svcUnknown(v string) bool { return v == "" || v == "unknown" }
+
+// mergeService объединяет сведения о службе на одном порту от разных модулей:
+// берёт определённую службу/версию, если у другой записи они неизвестны, и сохраняет оба основания.
+func mergeService(a, b model.ServiceInfo) model.ServiceInfo {
+	if (a.Service == "" || a.Service == "unknown" || a.Service == "tls") && b.Service != "" && b.Service != "unknown" {
+		a.Service = b.Service
+	}
+	if svcUnknown(a.Version) && !svcUnknown(b.Version) {
+		a.Version = b.Version
+	}
+	if b.Basis != "" && !strings.Contains(a.Basis, b.Basis) {
+		if a.Basis == "" {
+			a.Basis = b.Basis
+		} else {
+			a.Basis += "; " + b.Basis
+		}
+	}
+	if a.State == "" {
+		a.State = b.State
+	}
+	return a
+}
