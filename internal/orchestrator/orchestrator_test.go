@@ -182,7 +182,10 @@ func (dupCheck) Run(_ context.Context, t model.Target, _ checks.Config) model.Ch
 func TestGracefulDegradation(t *testing.T) {
 	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer ok.Close()
-	reg := checks.DefaultRegistry()
+	// Реестр из http_baseline и тестовых модулей: при жёстком лимите <= 2 req/s шесть модулей
+	// по умолчанию ждали бы слоты лимитера дольше тестового таймаута модуля 300 мс.
+	reg := checks.NewRegistry()
+	reg.MustRegister(checks.HTTPBaseline{})
 	reg.MustRegister(panicCheck{})
 	reg.MustRegister(hangCheck{})
 	reg.MustRegister(dupCheck{})

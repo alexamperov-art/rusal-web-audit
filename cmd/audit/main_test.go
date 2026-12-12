@@ -17,7 +17,7 @@ func TestRunBatchEndToEnd(t *testing.T) {
 	list := filepath.Join(dir, "t.txt")
 	_ = os.WriteFile(list, []byte(srv.URL+"\n"), 0o644)
 	out := filepath.Join(dir, "out")
-	if code := run([]string{"-targets", list, "-out", out, "-rps", "100", "-timeout", "2s", "-ports", "80,8080"}); code != 0 {
+	if code := run([]string{"-targets", list, "-out", out, "-rps", "2", "-timeout", "2s", "-ports", "80,8080"}); code != 0 {
 		t.Fatalf("код возврата %d", code)
 	}
 	for _, n := range []string{"summary.json", "summary.md", "summary.html"} {

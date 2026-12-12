@@ -2,7 +2,6 @@ package checks
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -264,91 +263,6 @@ func TestParseBanner(t *testing.T) {
 	mysql := append([]byte{0x4a, 0x00, 0x00, 0x00, 0x0a}, append([]byte("8.0.32"), 0)...)
 	if d := parseBanner(mysql); d.service != "mysql" || d.version != "8.0.32" {
 		t.Errorf("mysql: %+v", d)
-	}
-}
-
-const nmapFixture = `<?xml version="1.0" encoding="UTF-8"?>
-<nmaprun scanner="nmap">
-<host><status state="up"/>
-<ports>
-<port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh" product="OpenSSH" version="8.9p1" method="probed" conf="10"/></port>
-<port protocol="tcp" portid="80"><state state="open" reason="syn-ack"/><service name="http" product="nginx" method="probed" conf="10"/></port>
-<port protocol="tcp" portid="81"><state state="closed" reason="conn-refused"/><service name="http" method="table" conf="3"/></port>
-<port protocol="tcp" portid="9999"><state state="open" reason="syn-ack"/><service name="abyss" method="table" conf="3"/></port>
-</ports></host>
-</nmaprun>`
-
-func TestParseNmapXML(t *testing.T) {
-	svcs, err := parseNmapXML([]byte(nmapFixture))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(svcs) != 3 {
-		t.Fatalf("ожидали 3 открытых порта, получили %d: %+v", len(svcs), svcs)
-	}
-	if svcs[0].Port != 22 || svcs[0].Service != "ssh" || svcs[0].Version != "OpenSSH 8.9p1" || !strings.HasPrefix(svcs[0].Basis, "nmap -sV:") {
-		t.Errorf("22: %+v", svcs[0])
-	}
-	if svcs[1].Version != "unknown" {
-		t.Errorf("продукт без версии должен давать unknown: %+v", svcs[1])
-	}
-	if _, err := parseNmapXML([]byte("<broken")); err == nil {
-		t.Error("ожидали ошибку разбора")
-	}
-}
-
-func TestNmapEnrichment(t *testing.T) {
-	silent := startMock(t, nil)
-	ssh := startMock(t, []byte("SSH-2.0-OpenSSH_8.9p1\r\n"))
-	outside := silent.port + 1000
-
-	origLook, origRun := nmapLookPath, nmapRun
-	defer func() { nmapLookPath, nmapRun = origLook, origRun }()
-
-	// nmap отсутствует
-	nmapLookPath = func(string) (string, error) { return "", fmt.Errorf("not found") }
-	res := TCPBanner{}.Run(context.Background(), tcpTarget(ssh.port), Config{Timeout: 2 * time.Second, UseNmap: true})
-	if !strings.Contains(res.Limitation, "nmap не найден") || len(res.Services) != 1 {
-		t.Errorf("нет nmap: %+v", res)
-	}
-
-	// nmap есть: возвращает фикстуру, собранную под реальные порты
-	nmapLookPath = func(string) (string, error) { return "/usr/bin/nmap", nil }
-	var gotPorts []int
-	nmapRun = func(_ context.Context, _, _ string, ports []int, _ time.Duration) ([]byte, error) {
-		gotPorts = ports
-		x := fmt.Sprintf(`<nmaprun><host><ports>
-<port protocol="tcp" portid="%d"><state state="open"/><service name="redis" product="Redis key-value store" version="6.0.16" method="probed"/></port>
-<port protocol="tcp" portid="%d"><state state="open"/><service name="ssh" product="OpenSSH" version="1.0" method="probed"/></port>
-<port protocol="tcp" portid="%d"><state state="open"/><service name="http" product="nginx" version="1.0" method="probed"/></port>
-</ports></host></nmaprun>`, silent.port, ssh.port, outside)
-		return []byte(x), nil
-	}
-	res = TCPBanner{}.Run(context.Background(), tcpTarget(silent.port, ssh.port), Config{Timeout: 2 * time.Second, UseNmap: true})
-	if len(gotPorts) != 2 {
-		t.Errorf("nmap получил порты %v", gotPorts)
-	}
-	s, _ := svcFor(res, silent.port)
-	if s.Service != "redis" || s.Version != "Redis key-value store 6.0.16" || !strings.Contains(s.Basis, "nmap -sV") {
-		t.Errorf("обогащение молчащего порта: %+v", s)
-	}
-	s, _ = svcFor(res, ssh.port)
-	if s.Version != "OpenSSH 8.9p1" || strings.Contains(s.Basis, "nmap") {
-		t.Errorf("известная версия не должна перезаписываться nmap: %+v", s)
-	}
-	if _, ok := svcFor(res, outside); ok {
-		t.Error("порт вне AllowedPorts из вывода nmap попал в результат")
-	}
-
-	// без -nmap nmap не вызывается
-	called := false
-	nmapRun = func(context.Context, string, string, []int, time.Duration) ([]byte, error) {
-		called = true
-		return nil, nil
-	}
-	_ = TCPBanner{}.Run(context.Background(), tcpTarget(ssh.port), Config{Timeout: 2 * time.Second})
-	if called {
-		t.Error("nmap вызван без UseNmap")
 	}
 }
 

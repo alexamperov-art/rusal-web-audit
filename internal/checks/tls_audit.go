@@ -174,6 +174,7 @@ func (a *tlsAuditor) auditPort(ctx context.Context, port int) (bool, error) {
 	a.checkCertificate(ctx, port, st)
 
 	// Устаревшие версии протокола: отдельное короткое рукопожатие на каждую версию.
+	legacyRefused := false
 	for _, v := range []uint16{tls.VersionTLS10, tls.VersionTLS11} {
 		s2, herr := a.handshake(ctx, port, v, v)
 		if herr != nil {
@@ -181,7 +182,8 @@ func (a *tlsAuditor) auditPort(ctx context.Context, port int) (bool, error) {
 				a.limit("проверка TLS прервана: " + ctx.Err().Error())
 				return true, nil
 			}
-			continue // не поддерживается (или клиент не смог согласовать) — находки нет
+			legacyRefused = true
+			continue // отказ не доказывает отключение версии — находки нет, но фиксируем ограничение
 		}
 		name := tls.VersionName(v)
 		a.add(port, model.Finding{
@@ -193,6 +195,10 @@ func (a *tlsAuditor) auditPort(ctx context.Context, port int) (bool, error) {
 			Evidence:          fmt.Sprintf("TLS %s:%d принял рукопожатие с MinVersion=MaxVersion=%s; согласован шифр %s", a.target.Host, port, name, tls.CipherSuiteName(s2.CipherSuite)),
 			Recommendation:    "Оставить только TLS 1.2 и TLS 1.3: nginx — ssl_protocols TLSv1.2 TLSv1.3; IIS — отключить TLS 1.0/1.1 в SCHANNEL (реестр или IIS Crypto); Apache — SSLProtocol -all +TLSv1.2 +TLSv1.3.",
 		})
+	}
+
+	if legacyRefused {
+		a.note("Отказ проб TLS 1.0/1.1 не гарантирует их отключение на сервере (причиной могли быть ограничения клиента Go или сетевой сбой)")
 	}
 
 	// Слабый шифр, выбранный сервером при обычном рукопожатии.
@@ -219,6 +225,7 @@ func (a *tlsAuditor) auditPort(ctx context.Context, port int) (bool, error) {
 			Recommendation:    "Предпочитать AEAD-наборы (TLS_ECDHE_*_WITH_AES_*_GCM_*, ChaCha20-Poly1305) и TLS 1.3; CBC-наборы отключить или поставить в конец списка.",
 		})
 	}
+	a.note("Проверка шифров ограничена набором, согласованным при стандартном рукопожатии клиента Go (слабые наборы вроде RC4/3DES клиентом по умолчанию не предлагаются, полный перебор шифров не выполняется)")
 	return true, nil
 }
 
@@ -341,11 +348,7 @@ func (a *tlsAuditor) checkCertificate(ctx context.Context, port int, st *tls.Con
 				Recommendation:    "Использовать сертификат публичного УЦ либо корпоративного УЦ с распространением корневого сертификата на клиентов (GPO/MDM); самоподписанные сертификаты на рабочих сервисах не использовать.",
 			})
 		default:
-			var cie x509.CertificateInvalidError
-			if !errors.As(verr, &cie) {
-				a.limit("проверка цепочки сертификатов завершилась ошибкой: " + verr.Error())
-			}
-			// иные причины недоверия (срок промежуточного, назначение ключа) здесь не классифицируются
+			a.classifyVerifyError(port, leaf, ev, verr)
 		}
 	}
 
@@ -420,15 +423,9 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 	if t.TargetPort == httpsStdPort {
 		return
 	}
-	redirectsToHTTPS := false
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if loc, lerr := resp.Location(); lerr == nil && strings.EqualFold(loc.Scheme, "https") {
-			if scope.AllowRedirect(t, loc) {
-				redirectsToHTTPS = true
-			} else {
-				a.note("редирект HTTP→HTTPS на " + loc.String() + " вне scope (хост, порт или путь цели): не оценён")
-			}
-		}
+	state, why := classifyHTTPSRedirect(t, resp)
+	if why != "" {
+		a.note(why)
 	}
 	ok, derr := a.auditPort(ctx, httpsStdPort)
 	if !ok {
@@ -440,7 +437,7 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 		}
 		return
 	}
-	if !redirectsToHTTPS && resp.StatusCode < 400 {
+	if state == noRedirect {
 		a.add(t.TargetPort, model.Finding{
 			Component: "HTTP/HTTPS", Title: "HTTP не перенаправляет на HTTPS при доступном HTTPS на порту 443",
 			Description: "Сервис доступен по HTTPS (порт 443), но обращение по HTTP не приводит к редиректу на HTTPS, поэтому пользователи могут продолжать работать без шифрования.",
@@ -452,10 +449,80 @@ func (a *tlsAuditor) auditHTTP(ctx context.Context) {
 	}
 }
 
+// redirectState — результат оценки редиректа HTTP→HTTPS.
+type redirectState int
+
+const (
+	noRedirect           redirectState = iota // ответ 2xx без редиректа — можно утверждать, что редиректа нет
+	redirectToHTTPS                           // 3xx на HTTPS-URL внутри scope
+	redirectNotEvaluated                      // редирект вне scope, не на HTTPS, ошибка Location или код >= 400
+)
+
+// classifyHTTPSRedirect оценивает ответ HTTP-цели (без следования редиректам).
+// Находка «нет редиректа» допустима только при noRedirect.
+func classifyHTTPSRedirect(t model.Target, resp *http.Response) (redirectState, string) {
+	code := resp.StatusCode
+	switch {
+	case code >= 200 && code < 300:
+		return noRedirect, ""
+	case code >= 300 && code < 400:
+		loc, err := resp.Location()
+		if err != nil {
+			return redirectNotEvaluated, fmt.Sprintf("ответ HTTP %d без корректного Location: наличие редиректа HTTP→HTTPS не оценено", code)
+		}
+		if strings.EqualFold(loc.Scheme, "https") {
+			if scope.AllowRedirect(t, loc) {
+				return redirectToHTTPS, ""
+			}
+			return redirectNotEvaluated, "Редирект HTTP→HTTPS ведёт вне scope и не оценён: " + loc.String()
+		}
+		return redirectNotEvaluated, "редирект на " + loc.String() + " (не HTTPS) не прослеживался: наличие редиректа HTTP→HTTPS не оценено"
+	}
+	return redirectNotEvaluated, fmt.Sprintf("ответ HTTP %d: наличие редиректа HTTP→HTTPS не оценивалось", code)
+}
+
 // uaOf возвращает User-Agent модуля.
 func uaOf(cfg Config) string {
 	if cfg.UserAgent != "" {
 		return cfg.UserAgent
 	}
 	return "rusal-web-audit/0.1 (safe scan)"
+}
+
+// classifyVerifyError обрабатывает ошибки leaf.Verify, не относящиеся к недоверенному издателю.
+// Ни одна ошибка не теряется: известные причины — находка, остальные — Limitation с текстом ошибки.
+func (a *tlsAuditor) classifyVerifyError(port int, leaf *x509.Certificate, ev string, verr error) {
+	const comp = "TLS-сертификат"
+	var cie x509.CertificateInvalidError
+	if !errors.As(verr, &cie) {
+		a.limit("проверка цепочки сертификатов завершилась неклассифицированной ошибкой: " + verr.Error())
+		return
+	}
+	switch cie.Reason {
+	case x509.IncompatibleUsage:
+		a.add(port, model.Finding{
+			Component: comp, Title: "Назначение сертификата TLS (ExtKeyUsage) не допускает аутентификацию сервера",
+			Description: "Расширение Extended Key Usage сертификата (или цепочки) не содержит serverAuth: клиенты, проверяющие назначение ключа, отвергнут такой сертификат для HTTPS.",
+			Status:      model.StatusConfirmed, Severity: model.SeverityMedium,
+			SeverityRationale: "Сертификат не предназначен для TLS-сервера; проверка идентичности сервера стандартными клиентами невозможна. CVSS не присваивается (нет CVE).",
+			Evidence:          ev + fmt.Sprintf("; ExtKeyUsage листа: %v; ошибка проверки: %s", leaf.ExtKeyUsage, verr.Error()),
+			Recommendation:    "Перевыпустить сертификат с Extended Key Usage = serverAuth (TLS Web Server Authentication).",
+		})
+	case x509.Expired:
+		if cie.Cert != nil && !cie.Cert.Equal(leaf) {
+			a.add(port, model.Finding{
+				Component: comp, Title: "Промежуточный сертификат цепочки TLS вне срока действия",
+				Description: "Срок действия промежуточного сертификата цепочки истёк (или ещё не наступил), из-за чего цепочка не проходит проверку даже при действующем листовом сертификате.",
+				Status:      model.StatusConfirmed, Severity: model.SeverityMedium,
+				SeverityRationale: "Цепочка доверия недействительна; клиенты выдают ошибку сертификата. CVSS не присваивается (нет CVE).",
+				Evidence:          ev + fmt.Sprintf("; промежуточный: Subject: %s; NotBefore: %s; NotAfter: %s; ошибка: %s", cie.Cert.Subject.String(), cie.Cert.NotBefore.UTC().Format(time.RFC3339), cie.Cert.NotAfter.UTC().Format(time.RFC3339), verr.Error()),
+				Recommendation:    "Обновить на сервере цепочку промежуточных сертификатов (fullchain) на актуальную от УЦ.",
+			})
+			return
+		}
+		// срок листового сертификата уже оценён отдельно (проверка выполнялась на дату внутри его срока)
+		a.limit("проверка цепочки сертификатов: " + verr.Error())
+	default:
+		a.limit("проверка цепочки сертификатов завершилась ошибкой: " + verr.Error())
+	}
 }

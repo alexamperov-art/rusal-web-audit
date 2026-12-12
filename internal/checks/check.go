@@ -16,7 +16,6 @@ type Config struct {
 	Timeout   time.Duration      // таймаут одного сетевого запроса
 	Limiter   *ratelimit.Limiter // общий лимитер цели; модуль обязан вызывать Wait перед КАЖДЫМ запросом
 	UserAgent string
-	UseNmap   bool // опциональное обогащение tcp_banner через nmap -sV (флаг -nmap)
 }
 
 // Wait — удобная обёртка над лимитером (nil-безопасная).
@@ -101,5 +100,7 @@ func DefaultRegistry() *Registry {
 	r.MustRegister(TCPBanner{})
 	r.MustRegister(TLSAudit{})
 	r.MustRegister(HTTPSecurity{})
+	r.MustRegister(AuthAudit{})
+	r.MustRegister(ExposureAudit{})
 	return r
 }

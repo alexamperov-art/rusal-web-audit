@@ -15,13 +15,16 @@ type detection struct {
 	service string
 	version string // "unknown", если версия не видна
 	product string // имя ПО, если видно (для находок)
+	noAuth  bool   // Redis ответил +PONG на PING без аутентификации
 }
 
 var (
-	reSSH       = regexp.MustCompile(`^SSH-(\d+\.\d+)-([^\s]+)`)
-	reFTPCode   = regexp.MustCompile(`^220[- ]`)
-	reSMTPLine  = regexp.MustCompile(`^(220|554)[- ]`)
-	reVersion   = regexp.MustCompile(`(?i)\b(vsftpd|proftpd|pure-ftpd|filezilla server|postfix|exim|sendmail|openssh|dropbear|dovecot|cyrus|nginx|apache|microsoft-iis)[/ _-]?v?(\d+(?:\.\d+)+[a-z0-9.]*)`)
+	reSSH      = regexp.MustCompile(`^SSH-(\d+\.\d+)-([^\s]+)`)
+	reFTPCode  = regexp.MustCompile(`^220[- ]`)
+	reSMTPLine = regexp.MustCompile(`^(220|554)[- ]`)
+	reVersion  = regexp.MustCompile(`(?i)\b(vsftpd|proftpd|pure-ftpd|filezilla server|postfix|exim|sendmail|openssh|dropbear|dovecot|cyrus|courier|nginx|apache|microsoft-iis)[/ _-]?v?(\d+(?:\.\d+)+[a-z0-9.]*)`)
+	// Microsoft FTP Service / Microsoft ESMTP MAIL Service, Version: 10.0.14393.0
+	reMSVersion = regexp.MustCompile(`(?i)\b(microsoft ftp service|microsoft esmtp)[^\d\n]*?version:?\s*(\d+(?:\.\d+)+)`)
 	reTelnetNeg = regexp.MustCompile(`ÿ[û-þ]`)
 )
 
@@ -38,6 +41,9 @@ func parseBanner(b []byte) detection {
 			v := string(b[5 : 5+i])
 			if isPrintableASCII(v) {
 				d.service, d.product = "mysql", "MySQL"
+				if strings.Contains(strings.ToLower(v), "mariadb") {
+					d.service, d.product = "mariadb", "MariaDB"
+				}
 				if strings.ContainsAny(v, "0123456789") {
 					d.version = v
 				}
@@ -58,7 +64,8 @@ func parseBanner(b []byte) detection {
 		}
 		return d
 	}
-	if reFTPCode.MatchString(first) && (strings.Contains(low, "ftp") || strings.Contains(low, "filezilla")) && !strings.Contains(low, "smtp") {
+	if reFTPCode.MatchString(first) && !strings.Contains(low, "smtp") &&
+		(strings.Contains(low, "ftp") || strings.Contains(low, "filezilla") || strings.Contains(low, "proftpd") || strings.Contains(low, "pure-ftpd")) {
 		d.service = "ftp"
 		d.version, d.product = versionFromText(first)
 		return d
@@ -112,6 +119,9 @@ func versionFromText(s string) (version, product string) {
 	if m := reVersion.FindStringSubmatch(s); m != nil {
 		return m[1] + " " + m[2], m[1]
 	}
+	if m := reMSVersion.FindStringSubmatch(s); m != nil {
+		return m[1] + " " + m[2], m[1]
+	}
 	return VersionUnknown, ""
 }
 
@@ -150,6 +160,16 @@ func serviceFindings(target model.Target, port int, d detection, evidence string
 			SeverityRationale: "Потенциально незашифрованная передача учётных данных и данных; факт отсутствия FTPS не подтверждён, требуется ручная проверка (AUTH TLS). CVSS не присваивается (нет CVE).",
 			Evidence:          evidence + "; проверка AUTH TLS не выполнялась",
 			Recommendation:    "Проверить поддержку и обязательность FTPS (AUTH TLS, PROT P); если принудительный TLS не включён — включить его или перейти на SFTP, либо ограничить доступ доверенными сетями; отключить анонимный доступ.",
+		})
+	}
+	if d.service == "redis" && d.noAuth {
+		add(model.Finding{
+			Title:       "Redis доступен без аутентификации",
+			Description: "Сервер Redis ответил +PONG на команду PING без аутентификации. Открытый Redis позволяет читать и изменять данные, а при небезопасной конфигурации — выполнять команды на сервере. Другие команды, кроме PING, не отправлялись.",
+			Status:      model.StatusConfirmed, Severity: model.SeverityHigh,
+			SeverityRationale: "Подтверждено ответом +PONG на PING без пароля: доступ к данным без аутентификации. CVSS не присваивается (нет CVE).",
+			Evidence:          evidence,
+			Recommendation:    "Включить аутентификацию (requirepass / ACL), привязать Redis к localhost или внутренней сети (bind), ограничить доступ firewall; при необходимости включить protected-mode yes.",
 		})
 	}
 	// Раскрытие точной версии не-HTTP сетевой службы в TCP-баннере.
