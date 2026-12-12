@@ -37,11 +37,10 @@ func run(args []string) int {
 		targetsFlag = fs.String("targets", "", "файл со списком URL (.txt — по одному на строку; .csv — колонка url или первая колонка)")
 		portsFlag   = fs.String("ports", "", "фильтр портов, например \"80,443,8080\" или \"8000-8010,443\"; пусто = только порт из URL")
 		outFlag     = fs.String("out", "./reports", "каталог для отчётов")
-		rpsFlag     = fs.Float64("rps", 5, "лимит запросов в секунду на хост (общий для всех целей и модулей хоста; 0 — без лимита)")
+		rpsFlag     = fs.Float64("rps", orchestrator.DefaultRPS, "лимит запросов в секунду на хост (общий для всех целей и модулей хоста; от >0 до 2, жёсткий потолок 2)")
 		timeoutFlag = fs.Duration("timeout", 10*time.Second, "таймаут одного запроса (таймаут модуля = 3x)")
 		concFlag    = fs.Int("concurrency", 3, "сколько целей сканировать одновременно")
 		listFlag    = fs.Bool("list-checks", false, "показать зарегистрированные модули и выйти")
-		nmapFlag    = fs.Bool("nmap", false, "обогатить определение служб через nmap -sV (если nmap есть в PATH); по умолчанию выключено")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -60,8 +59,12 @@ func run(args []string) int {
 		fs.Usage()
 		return 2
 	}
-	if *concFlag < 1 || *rpsFlag < 0 || *timeoutFlag <= 0 {
-		fmt.Fprintln(os.Stderr, "ошибка: -concurrency должен быть >= 1, -rps >= 0, -timeout > 0")
+	if *concFlag < 1 || *timeoutFlag <= 0 {
+		fmt.Fprintln(os.Stderr, "ошибка: -concurrency должен быть >= 1, -timeout > 0")
+		return 2
+	}
+	if *rpsFlag <= 0 || *rpsFlag > orchestrator.MaxRPS {
+		fmt.Fprintln(os.Stderr, "ошибка: -rps должен быть в диапазоне (0, 2]")
 		return 2
 	}
 	pf, err := scope.ParsePortFilter(*portsFlag)
@@ -111,7 +114,6 @@ func run(args []string) int {
 		RPS:            *rpsFlag,
 		Concurrency:    *concFlag,
 		PortFilter:     pf,
-		UseNmap:        *nmapFlag,
 		Logf:           logf,
 	}
 	reports, summary := orchestrator.RunBatch(ctx, tl, source, cfg)

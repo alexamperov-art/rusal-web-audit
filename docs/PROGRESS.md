@@ -171,8 +171,21 @@ Smoke-тест бинарника на локальных моках (HTTP 18081
 
 Итог проверки Шага 3.1 + 4: `gofmt -l .` — пусто; `go vet ./...` — чисто; `go test -v -race -count=1 ./...` — 115 тестов PASS, 0 FAIL (8 пакетов ok); `go build -o bin/audit ./cmd/audit` — успешно. Smoke: локальный `python3 -m http.server` с целью `/team-03/app1/` (.env с секретом, .git/HEAD, форма пароля; корневой `/.env` вне префикса) — находки .env, .git/HEAD, форма пароля по HTTP; корневой `.env` не запрошен, секрет в отчётах отсутствует, все запросы к серверу внутри префикса.
 
+## Шаг 4.1: жёсткий лимит RPS ≤ 2 и отказ от внешнего nmap в пользу нативного Go-фингерпринтинга
+
+- **RPS ≤ 2 (требование пользователя [pt21u]):** `internal/orchestrator/orchestrator.go` — константы `MaxRPS = 2.0`, `DefaultRPS = 2.0` и `EffectiveRPS(rps)`: `<= 0` → `DefaultRPS`, `> MaxRPS` → `MaxRPS`. Вызывается в `withDefaults()`, поэтому действует и для `RunTarget`, и для `RunBatch` (лимитеры создаются после `withDefaults`). CLI: `-rps` по умолчанию `orchestrator.DefaultRPS` (2), подсказка «лимит запросов в секунду на хост (общий для всех целей и модулей хоста; от >0 до 2, жёсткий потолок 2)»; при `-rps <= 0` или `> 2` — stderr «ошибка: -rps должен быть в диапазоне (0, 2]», код 2.
+- **Внешний nmap удалён полностью:** удалены `internal/checks/nmap.go`, флаг `-nmap`, поля `checks.Config.UseNmap` и `orchestrator.Config.UseNmap`, вызов обогащения в `tcp_banner.go`, nmap-тесты в `step25_test.go`, `step26_test.go`, `tcp_banner_test.go`. Ни один `.go`-файл не импортирует `os/exec`; `rg -i nmap cmd internal` — пусто.
+- **Нативный фингерпринтинг (`tcp_banner.go`, `tcp_banner_parse.go`), только Go, строго `AllowedPorts`, каждое соединение после `cfg.Wait`:**
+  - пассивные баннеры: SSH (OpenSSH, Dropbear — продукт и версия), FTP (vsFTPd, ProFTPD, Pure-FTPd, FileZilla, Microsoft FTP Service — находка по-прежнему potential), SMTP (Postfix, Exim, Sendmail, Microsoft ESMTP, версия из «Version: …»), POP3 (+OK: Dovecot, Cyrus), IMAP (* OK: Dovecot, Courier), MySQL/MariaDB (Initial Handshake: байт протокола 0x0a + версия до NUL, например `8.0.36` или `10.11.6-MariaDB`; MariaDB → служба `mariadb`; клиент ничего не отправляет);
+  - PostgreSQL: только порт 5432 и пустой пассивный баннер — 8-байтовый SSLRequest `00 00 00 08 04 d2 16 2f`; ответ ровно из одного байта 'S' или 'N' → `postgresql`, версия `unknown`, Basis «PostgreSQL SSLRequest response»; без авторизации;
+  - Redis: только порт 6379 и пустой пассивный баннер — `PING\r\n`; `-NOAUTH` → `redis`, `unknown`; `+PONG` → `redis` + находка confirmed high «Redis доступен без аутентификации»;
+  - HTTP/HTTPS — как раньше, включая фикс Шага 2.6 (на доп. портах при непустом пути цели HEAD не отправляется, Limitation).
+- **Тесты:** `cmd/audit/step41_test.go` (2: `-rps` 0, -1, 5, 2.5, 100 → код 2; 0.5, 1, 2 принимаются), `internal/orchestrator/step41_test.go` (3: EffectiveRPS, RunTarget и RunBatch реально держат ≤ 2 req/s при RPS 0, -1, 5/20, 50), `internal/checks/step41_test.go` (8: MySQL/MariaDB handshake без отправки байтов, PostgreSQL 'S'/'N' и отказ от иного ответа, Redis +PONG и -NOAUTH, отсутствие проб на нетиповых портах, проба ждёт лимитер, баннеры почтовых/FTP-служб).
+- **Адаптация тестов к 2 req/s:** `TestGracefulDegradation` использует реестр из `http_baseline` и тестовых модулей (шесть модулей по умолчанию ждали бы слоты лимитера дольше тестового таймаута модуля 300 мс); CLI e2e `-rps 100` → `-rps 2`. `TestBatchIntegration` проходит без изменений при реальном лимитере 2 req/s.
+
 ## Известные ограничения каркаса
 
 - Реализованы `http_baseline`, `tcp_banner`, `tls_audit`, `http_security`, `auth_audit` и `exposure_audit`. Нет CVE/CVSS (fingerprint), веб-UI — см. HANDOFF. Активный NTLM Type 1 намеренно не выполняется.
 - Фильтр портов используется модулем `tcp_banner` (`Target.AllowedPorts`).
+- Частота запросов жёстко ограничена: не более 2 req/s на хост (по умолчанию 2). Внешние сканеры не используются.
 - IDN-хосты нужно указывать в punycode.

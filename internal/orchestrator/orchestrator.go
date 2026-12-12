@@ -19,12 +19,28 @@ type Config struct {
 	Registry       *checks.Registry // nil -> checks.DefaultRegistry()
 	RequestTimeout time.Duration    // таймаут одного запроса (передаётся модулям)
 	ModuleTimeout  time.Duration    // жёсткий таймаут на модуль целиком (по умолчанию 3*RequestTimeout)
-	RPS            float64          // лимит запросов в секунду НА ХОСТ (в RunBatch общий для всех целей хоста; <=0 — без лимита)
+	RPS            float64          // лимит запросов в секунду НА ХОСТ (в RunBatch общий для всех целей хоста); EffectiveRPS: <=0 -> DefaultRPS, > MaxRPS -> MaxRPS
 	Concurrency    int              // сколько целей одновременно (по умолчанию 3)
 	UserAgent      string
-	UseNmap        bool             // передать модулям разрешение использовать nmap -sV
 	PortFilter     model.PortFilter // попадает в сводный отчёт
 	Logf           func(format string, args ...any)
+}
+
+// Жёсткий потолок частоты запросов (требование пользователя, Шаг 4.1): не более 2 запросов в секунду на хост.
+const (
+	MaxRPS     = 2.0
+	DefaultRPS = 2.0
+)
+
+// EffectiveRPS приводит запрошенный RPS к допустимому: <= 0 -> DefaultRPS, > MaxRPS -> MaxRPS.
+func EffectiveRPS(rps float64) float64 {
+	if rps <= 0 {
+		return DefaultRPS
+	}
+	if rps > MaxRPS {
+		return MaxRPS
+	}
+	return rps
 }
 
 func (c Config) logf(format string, args ...any) {
@@ -49,6 +65,7 @@ func (c Config) withDefaults() Config {
 	if c.PortFilter.Mode == "" {
 		c.PortFilter.Mode = model.PortModeURLOnly
 	}
+	c.RPS = EffectiveRPS(c.RPS)
 	return c
 }
 
@@ -68,7 +85,7 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 	mods := cfg.Registry.All()
 	cfg.logf("[старт] %s (порты: %v, модулей: %d)", target.NormalizedURL, target.AllowedPorts, len(mods))
 
-	ccfg := checks.Config{Timeout: cfg.RequestTimeout, Limiter: lim, UserAgent: cfg.UserAgent, UseNmap: cfg.UseNmap}
+	ccfg := checks.Config{Timeout: cfg.RequestTimeout, Limiter: lim, UserAgent: cfg.UserAgent}
 	results := make([]model.CheckResult, len(mods))
 	var wg sync.WaitGroup
 	for i, m := range mods {

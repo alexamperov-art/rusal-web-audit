@@ -66,18 +66,18 @@ rusal-web-audit/
 │   │   ├── http_baseline_test.go
 │   │   ├── tcp_banner.go               # модуль tcp_banner: TCP connect, баннеры, TLS/HTTP-зонды
 │   │   ├── tcp_banner_parse.go         # разбор баннеров, находки tcp_banner
-│   │   ├── nmap.go                     # опциональное обогащение nmap -sV, разбор XML
 │   │   ├── tls_audit.go                # модуль tls_audit: сертификат, TLS 1.0/1.1, шифры, HTTP→HTTPS
 │   │   ├── http_security.go            # модуль http_security: CSP/Referrer/Permissions, HSTS, cookies, CORS, OPTIONS/TRACE
 │   │   ├── http_fetch.go               # scopedFetcher: GET с AllowRedirect, cfg.Wait, TLS-fallback (auth_audit, exposure_audit)
 │   │   ├── auth_audit.go               # модуль auth_audit: WWW-Authenticate (Basic/NTLM/Negotiate), формы пароля по HTTP
 │   │   ├── exposure_audit.go           # модуль exposure_audit: служебные файлы/интерфейсы внутри префикса, soft-404, debug/stack trace
-│   │   ├── tls_audit_test.go, http_security_test.go, step25_test.go, step26_test.go, step31_test.go
+│   │   ├── tls_audit_test.go, http_security_test.go, step25_test.go, step26_test.go, step31_test.go, step41_test.go
 │   │   ├── auth_audit_test.go, exposure_audit_test.go
 │   │   └── tcp_banner_test.go
 │   ├── orchestrator/
 │   │   ├── orchestrator.go             # RunTarget, RunBatch, BuildSummary, DedupSort
-│   │   └── orchestrator_test.go        # интеграционные тесты (httptest)
+│   │   ├── orchestrator_test.go        # интеграционные тесты (httptest)
+│   │   └── step41_test.go              # жёсткий потолок RPS ≤ 2
 │   └── report/
 │       ├── report.go                   # WriteTarget, WriteSummary, Markdown-рендер
 │       ├── report_test.go
@@ -134,7 +134,7 @@ type SummaryReport struct { GeneratedAt; SourceFile; PortFilter; TotalTargets, S
 ### 4.2. `internal/checks`
 
 ```go
-type Config struct { Timeout time.Duration; Limiter *ratelimit.Limiter; UserAgent string; UseNmap bool }
+type Config struct { Timeout time.Duration; Limiter *ratelimit.Limiter; UserAgent string }
 func (c Config) Wait(ctx context.Context) error // вызывать ПЕРЕД КАЖДЫМ сетевым запросом
 
 type Check interface {
@@ -191,10 +191,9 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 | `-targets` | — (.txt/.csv) |
 | `-ports` | "" (url_only) |
 | `-out` | `./reports` |
-| `-rps` | 5 (на хост — один лимитер на все цели и модули хоста; 0 = без лимита) |
+| `-rps` | 2 (на хост — один лимитер на все цели и модули хоста; допустимо (0, 2], жёсткий потолок 2; иначе ошибка, код 2) |
 | `-timeout` | 10s (на запрос; модуль = 3×) |
 | `-concurrency` | 3 (целей одновременно) |
-| `-nmap` | выкл. — обогащение tcp_banner через nmap -sV |
 | `-list-checks` | — |
 
 Коды возврата: 0 ок · 1 внутренняя ошибка · 2 неверные аргументы · 3 ошибка загрузки целей · 4 ни одна цель не просканирована · 5 часть целей не просканирована · 130 прервано.
@@ -210,7 +209,7 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 
 - ✅ scope (парсинг URL/портов, AllowRedirect), загрузчик .txt/.csv, rate limiter, реестр модулей, оркестратор (параллелизм, таймауты, recover, дедуп, сортировка), отчёты JSON/MD/HTML + сводка, CLI.
 - ✅ Модуль `http_baseline`: GET; редиректы только через `scope.AllowRedirect` (хост, порт ∈ AllowedPorts, префикс пути цели, отказ при %2f/%5c/%2e), каждый редирект ждёт лимитер; `Finding.Port` = порт итогового URL; раскрытие версий в `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version` (с версией → low/confirmed; без версии → info); отсутствие `X-Content-Type-Options` (low), защиты от фрейминга (только для text/html; X-Frame-Options **или** CSP frame-ancestors; low), `Strict-Transport-Security` (только для итогового HTTPS; medium). Для 3xx проверка заголовков пропускается (Limitation). При ошибке сертификата — повторный GET без проверки только ради заголовков, статус `partial`.
-- ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD <путь цели>` (на порту цели; на дополнительных портах при непустом пути цели HEAD не отправляется вообще — только connect/баннер/handshake, в Limitation пометка), определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info), опциональный `nmap -sV` за `-nmap` с graceful fallback.
+- ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD <путь цели>` (на порту цели; на дополнительных портах при непустом пути цели HEAD не отправляется вообще — только connect/баннер/handshake, в Limitation пометка), определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info). Внешних сканеров нет: определение служб — собственный код на Go (с Шага 4.1 — также PostgreSQL SSLRequest на 5432 и Redis PING на 6379).
 - ✅ Службы разных модулей на одном порту объединяются; версия `unknown` выводится как «неизвестна».
 - ✅ 115 тестов (go test -v -race -count=1 ./... — все PASS): scope, targets, ratelimit, checks, model, report, оркестратор (пакет из 3 целей с недоступной, graceful degradation: паника/зависший модуль/дедуп), e2e CLI.
 - ❌ Не реализовано: всё из раздела 6, кроме пунктов 1 (`tcp_banner`), 2 (`tls_audit`), 3 (`http_security`), 4 (`auth_audit`) и 5 (`exposure_audit`). Остаются fingerprint+CVE (6), Web UI (7), чистка (8), сдача (9).
@@ -222,6 +221,8 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 
 - ✅ **Шаг 3.1 (5 правок ревью PR #2 + go.mod + контракт AllowRedirect)**: тип состояния редиректа HTTP→HTTPS (`redirectToHTTPS`/`noRedirect`/`redirectNotEvaluated`; находка «HTTP не перенаправляет на HTTPS» только при `noRedirect`, редирект вне scope → Limitation); CORS-проба со статусом ≥400 не анализируется (Limitation), тексты CORS наблюдательные с тестовым Origin; Limitations о наборе шифров клиента Go и об отказе проб TLS 1.0/1.1; ошибки `leaf.Verify` не проглатываются (IncompatibleUsage / просроченный промежуточный → находка medium, остальное → Limitation с текстом ошибки); белый список атрибутов Set-Cookie в Evidence (прочие → `<redacted-attr>`); `go.mod` → `go 1.22` без строки toolchain (проверено на go1.22.12, go1.26.11, go1.27.3).
 - ✅ **Шаг 4**: `auth_audit` (один GET, WWW-Authenticate в т.ч. на 401: Basic по HTTP — high, по HTTPS — info; NTLM/Negotiate по HTTP — medium, по HTTPS — info + Limitation «Активный обмен NTLM Type 1 … не выполнялся»; формы с `<input type=password>` на 2xx text/html: HTTP-страница → high, HTTPS-страница с `action="http://…"` → high; **активного NTLM Type 1 нет**) и `exposure_audit` (12 служебных путей строго внутри префикса цели через `AllowRedirect`, без редиректов, калибровка soft-404 двумя заведомо несуществующими путями, находка только при 200 + отличие от калибровки + сигнатура содержимого; в Evidence только имена ключей/секций; debug/stack trace по базовому GET и калибровочным ответам без доп. запросов).
+
+- ✅ **Шаг 4.1**: жёсткий потолок `RPS <= 2` (`orchestrator.MaxRPS = DefaultRPS = 2.0`; `EffectiveRPS`: <= 0 → 2, > 2 → 2; CLI отклоняет `-rps` вне (0, 2] с кодом 2). Внешний nmap полностью удалён (`internal/checks/nmap.go`, флаг `-nmap`, `UseNmap`, nmap-тесты); нативный фингерпринтинг усилен: SSH (OpenSSH/Dropbear), FTP (vsFTPd/ProFTPD/Pure-FTPd/FileZilla/Microsoft FTP Service, potential), SMTP (Postfix/Exim/Sendmail/Microsoft ESMTP), POP3/IMAP (Dovecot/Cyrus/Courier), MySQL/MariaDB по пассивному handshake, PostgreSQL по SSLRequest (5432), Redis по PING (6379; +PONG → high «Redis доступен без аутентификации»).
 
 ## 6. Следующие шаги (в порядке приоритета)
 
@@ -235,7 +236,7 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 
 | # | Модуль / файл | Что делает | Особые требования |
 |---|---|---|---|
-| 1 | ✅ **РЕАЛИЗОВАНО как `tcp_banner`** (`internal/checks/tcp_banner.go`, `tcp_banner_parse.go`, `nmap.go`) | `net.DialTimeout` по `target.AllowedPorts`, граб баннера (для HTTP — HEAD/GET, для остальных — read с таймаутом), `ServiceInfo` (state open/closed/filtered, Basis = «баннер»/«ответ HTTP»). Опционально `nmap -sV -oX -` с парсингом XML, **если nmap есть в PATH** (иначе Limitation) | Строго AllowedPorts; не больше rate limit; не слать нестандартных пейлоадов; nmap — только обогащение, своя логика обязательна (Т4) |
+| 1 | ✅ **РЕАЛИЗОВАНО как `tcp_banner`** (`internal/checks/tcp_banner.go`, `tcp_banner_parse.go`) | `net.DialTimeout` по `target.AllowedPorts`, граб баннера (для HTTP — HEAD/GET, для остальных — read с таймаутом), `ServiceInfo` (state open/closed/filtered, Basis = «баннер»/«ответ HTTP»). Без внешних инструментов (внешний nmap удалён на Шаге 4.1); на типовых портах 5432/6379 — безопасные read-only пробы PostgreSQL SSLRequest / Redis PING | Строго AllowedPorts; не больше rate limit; не слать нестандартных пейлоадов; только своя логика (Т4); частота ≤ 2 req/s на хост |
 | 2 | ✅ **РЕАЛИЗОВАНО как `tls_audit`** (`internal/checks/tls_audit.go`; планировалось `tls.go`, редирект проверяется через `AllowRedirect`, не `SameHost`) | `crypto/tls`: поддерживаемые версии TLS 1.0–1.3 (по одному рукопожатию на версию), слабые шифры (RC4/3DES/CBC-only — по списку suite), сертификат: срок, CN/SAN vs host, самоподписанный, цепочка, длина ключа; редирект HTTP→HTTPS (`SameHost`) | Только рукопожатия; для не-HTTPS цели — `skipped`; версии TLS 1.0/1.1 — только если рукопожатие реально прошло; Go 1.27 может не уметь старые suites — фиксировать Limitation, а не молчать |
 | 3 | ✅ **РЕАЛИЗОВАНО как `http_security`** (`internal/checks/http_security.go`; cookies, CORS, OPTIONS/TRACE, CSP/Referrer/Permissions/слабый HSTS) | Set-Cookie: `Secure` (на HTTPS), `HttpOnly`, `SameSite`; CORS: `Access-Control-Allow-Origin: *` вместе с `Allow-Credentials: true` или отражение произвольного `Origin` (один запрос с `Origin: https://audit.invalid`); методы через `OPTIONS` (`Allow`): TRACE/PUT/DELETE; Referrer-Policy / Permissions-Policy / CSP | Cookies: не считать «сессионными» без признаков (имя, значение); флаг для не-чувствительных cookie — `low`/info; CORS: `*` без credentials — не уязвимость высокой критичности |
 | 4 | ✅ **РЕАЛИЗОВАНО как `auth_audit`** (`internal/checks/auth_audit.go`; **активный NTLM Type 1 НЕ выполняется** — строго пассивный режим, только заголовок WWW-Authenticate + Limitation) | `WWW-Authenticate`: NTLM/Negotiate/Basic; Basic по HTTP (без TLS) — confirmed; NTLM-challenge: безопасный запрос `Authorization: NTLM <Type1>` без учётных данных → разбор Type2 (NetBIOS/DNS-имя домена и хоста) — **без логина и подбора** | Это не «обход аутентификации»: отправляется только пустой Type1; если сомневаешься — ограничься заголовком |
