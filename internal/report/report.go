@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ var funcs = template.FuncMap{
 	"ints":       joinInts,
 	"ver":        verLabel,
 	"cvss":       cvssText,
+	"cveLinks":   cveLinksHTML,
 	"portNote":   portSuffix,
 	"statusT":    targetStatusLabel,
 	"fmtTime":    fmtTime,
@@ -55,6 +57,36 @@ func joinInts(v []int) string {
 		s[i] = strconv.Itoa(n)
 	}
 	return strings.Join(s, ", ")
+}
+
+var cveIDRe = regexp.MustCompile("^CVE-\\d{4}-\\d{4,}$")
+
+const nvdBase = "https://nvd.nist.gov/vuln/detail/"
+
+// cveLinksHTML — список CVE со ссылками на NVD (ссылка строится только для строго валидного идентификатора).
+func cveLinksHTML(ids []string) template.HTML {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if cveIDRe.MatchString(id) {
+			parts = append(parts, `<a href="`+nvdBase+id+`" rel="noopener noreferrer">`+id+"</a>")
+		} else {
+			parts = append(parts, template.HTMLEscapeString(id))
+		}
+	}
+	return template.HTML(strings.Join(parts, ", "))
+}
+
+// cveLinksMD — то же для Markdown.
+func cveLinksMD(ids []string) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if cveIDRe.MatchString(id) {
+			parts = append(parts, "["+id+"]("+nvdBase+id+")")
+		} else {
+			parts = append(parts, id)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func cvssText(f model.Finding) string {
@@ -206,9 +238,12 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	fmt.Fprintf(b, "- **Описание:** %s\n", f.Description)
 	fmt.Fprintf(b, "- **Критичность:** %s. %s\n", f.Severity.Label(), f.SeverityRationale)
 	if len(f.CVE) > 0 {
-		fmt.Fprintf(b, "- **CVE:** %s\n", strings.Join(f.CVE, ", "))
+		fmt.Fprintf(b, "- **CVE:** %s\n", cveLinksMD(f.CVE))
 	}
 	fmt.Fprintf(b, "- **CVSS v3.1:** %s\n", cvssText(f))
+	if f.CVSSVector != "" {
+		fmt.Fprintf(b, "- **Вектор CVSS:** %s\n", f.CVSSVector)
+	}
 	fmt.Fprintf(b, "- **Рекомендация:** %s\n\n", f.Recommendation)
 	b.WriteString("Свидетельство:\n\n" + fenced(f.Evidence) + "\n")
 }

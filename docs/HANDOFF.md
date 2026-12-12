@@ -74,10 +74,12 @@ rusal-web-audit/
 │   │   ├── tls_audit_test.go, http_security_test.go, step25_test.go, step26_test.go, step31_test.go, step41_test.go
 │   │   ├── auth_audit_test.go, exposure_audit_test.go
 │   │   └── tcp_banner_test.go
+│   ├── cve/                            # стадия cve_lookup: version.go, cvss.go, catalog.go (71 CVE), products.go, online.go (NVD/OSV, кэш), analyze.go + тесты
 │   ├── orchestrator/
 │   │   ├── orchestrator.go             # RunTarget, RunBatch, BuildSummary, DedupSort
 │   │   ├── orchestrator_test.go        # интеграционные тесты (httptest)
-│   │   └── step41_test.go              # жёсткий потолок RPS ≤ 2
+│   │   ├── step41_test.go              # жёсткий потолок RPS ≤ 2
+│   │   └── step6_test.go               # стадия cve_lookup (интеграция)
 │   └── report/
 │       ├── report.go                   # WriteTarget, WriteSummary, Markdown-рендер
 │       ├── report_test.go
@@ -112,7 +114,9 @@ type Finding struct {
     SeverityRationale string        // ОБЯЗАТЕЛЬНО: почему такая критичность (Т3)
     CVE               []string
     CVSSv31           *float64      // ТОЛЬКО при наличии CVE; иначе nil
-    CVSSSource        string        // "NVD" / "БДУ ФСТЭК" ...
+    CVSSVector        string        // "CVSS:3.1/AV:N/..." — только вместе с CVE/CVSS
+    CVSSSource        string        // "NVD (offline catalog)" / "NVD API" / "OSV.dev" ...
+    Category          string        // "cve" для находок cve_lookup
     Evidence          string        // запрос + фрагмент ответа/баннер (без свидетельства находки быть не должно)
     Recommendation    string
     Module            string
@@ -129,7 +133,7 @@ type SummaryReport struct { GeneratedAt; SourceFile; PortFilter; TotalTargets, S
 ```
 
 Полные определения и JSON-теги — в `internal/model/model.go` (JSON-имена в snake_case).
-**Расширение, согласованное с PDF-планом:** в `Finding` можно добавить поле `CVSSVector string` (`json:"cvss_vector,omitempty"`) — только при наличии CVE.
+**Шаг 6:** поле `CVSSVector` (`json:"cvss_vector,omitempty"`) добавлено — заполняется только у находок с CVE; добавлено `Category` (`json:"category,omitempty"`).
 
 ### 4.2. `internal/checks`
 
@@ -164,7 +168,7 @@ AllowedPorts: `url_only` → `[порт цели]`; `custom` → фильтр �
 ### 4.4. `internal/orchestrator`
 
 ```go
-type Config struct { Registry *checks.Registry; RequestTimeout, ModuleTimeout time.Duration; RPS float64; Concurrency int; UserAgent string; PortFilter model.PortFilter; Logf func(string, ...any) }
+type Config struct { Registry *checks.Registry; RequestTimeout, ModuleTimeout time.Duration; RPS float64; Concurrency int; UserAgent string; PortFilter model.PortFilter; Logf func(string, ...any); CVE cve.Options /* Enabled, Online, CachePath; нулевое значение = стадия выключена */ }
 func RunTarget(ctx, target model.Target, cfg Config) model.TargetReport
 func RunBatch(ctx, targets []model.Target, sourceFile string, cfg Config) ([]model.TargetReport, model.SummaryReport)
 func BuildSummary(reports, sourceFile, pf) model.SummaryReport
@@ -194,6 +198,9 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 | `-rps` | 2 (на хост — один лимитер на все цели и модули хоста; допустимо (0, 2], жёсткий потолок 2; иначе ошибка, код 2) |
 | `-timeout` | 10s (на запрос; модуль = 3×) |
 | `-concurrency` | 3 (целей одновременно) |
+| `-cve` | true (стадия cve_lookup; оффлайн-каталог) |
+| `-cve-online` | false (NVD/OSV; наружу только (product, version)) |
+| `-cve-cache` | "" (файл кэша онлайн-ответов) |
 | `-list-checks` | — |
 
 Коды возврата: 0 ок · 1 внутренняя ошибка · 2 неверные аргументы · 3 ошибка загрузки целей · 4 ни одна цель не просканирована · 5 часть целей не просканирована · 130 прервано.
@@ -212,7 +219,8 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 - ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD <путь цели>` (на порту цели; на дополнительных портах при непустом пути цели HEAD не отправляется вообще — только connect/баннер/handshake, в Limitation пометка), определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info). Внешних сканеров нет: определение служб — собственный код на Go (с Шага 4.1 — также PostgreSQL SSLRequest на 5432 и Redis PING на 6379).
 - ✅ Службы разных модулей на одном порту объединяются; версия `unknown` выводится как «неизвестна».
 - ✅ 115 тестов (go test -v -race -count=1 ./... — все PASS): scope, targets, ratelimit, checks, model, report, оркестратор (пакет из 3 целей с недоступной, graceful degradation: паника/зависший модуль/дедуп), e2e CLI.
-- ❌ Не реализовано: всё из раздела 6, кроме пунктов 1 (`tcp_banner`), 2 (`tls_audit`), 3 (`http_security`), 4 (`auth_audit`) и 5 (`exposure_audit`). Остаются fingerprint+CVE (6), Web UI (7), чистка (8), сдача (9).
+- ✅ **Шаг 6**: стадия `cve_lookup` (`internal/cve`): кандидаты `(product, version)` из services/баннеров/заголовков (без новых запросов к цели); версия unknown/пусто/без цифр → компонент пропускается + Limitation; встроенный каталог 71 CVE (NVD, реальные CVSS v3.1 + вектор + диапазоны; тест пересчитывает баллы по вектору); опциональный онлайн NVD/OSV (`-cve-online`, строго (product, version), кэш `-cve-cache`, откат на каталог при ошибке); находки `potential`, severity строго по CVSS, `module=cve_lookup`, `category=cve`, дедуп (CVE, product, version); отчёты MD/HTML со ссылкой на NVD и вектором. 156 тестов PASS (go test -v -race -count=1 ./...).
+- ❌ Не реализовано: Web UI (7), чистка (8), сдача (9); пункты 1–6 раздела 6 реализованы.
 
 - ✅ **Шаг 2.5 (исправления по независимому ревью и аудиту кода)** — см. docs/PROGRESS.md: политика редиректов AllowRedirect, HEAD с путём цели и корректным Host, FTP → potential, nmap с бюджетом времени и без потери результатов, слияние дублей, общий лимитер на хост, Server без версии → unknown, нет header-находок на ответах ≥400, экранирование ~~~ в Markdown, пересчёт счётчика закрытых портов после nmap.
 
@@ -241,7 +249,7 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 | 3 | ✅ **РЕАЛИЗОВАНО как `http_security`** (`internal/checks/http_security.go`; cookies, CORS, OPTIONS/TRACE, CSP/Referrer/Permissions/слабый HSTS) | Set-Cookie: `Secure` (на HTTPS), `HttpOnly`, `SameSite`; CORS: `Access-Control-Allow-Origin: *` вместе с `Allow-Credentials: true` или отражение произвольного `Origin` (один запрос с `Origin: https://audit.invalid`); методы через `OPTIONS` (`Allow`): TRACE/PUT/DELETE; Referrer-Policy / Permissions-Policy / CSP | Cookies: не считать «сессионными» без признаков (имя, значение); флаг для не-чувствительных cookie — `low`/info; CORS: `*` без credentials — не уязвимость высокой критичности |
 | 4 | ✅ **РЕАЛИЗОВАНО как `auth_audit`** (`internal/checks/auth_audit.go`; **активный NTLM Type 1 НЕ выполняется** — строго пассивный режим, только заголовок WWW-Authenticate + Limitation) | `WWW-Authenticate`: NTLM/Negotiate/Basic; Basic по HTTP (без TLS) — confirmed; NTLM-challenge: безопасный запрос `Authorization: NTLM <Type1>` без учётных данных → разбор Type2 (NetBIOS/DNS-имя домена и хоста) — **без логина и подбора** | Это не «обход аутентификации»: отправляется только пустой Type1; если сомневаешься — ограничься заголовком |
 | 5 | ✅ **РЕАЛИЗОВАНО как `exposure_audit`** (`internal/checks/exposure_audit.go`; 12 путей: .env, .git/HEAD, appsettings(.Development).json, web.config, swagger/v1/swagger.json, openapi.json, swagger/index.html, docs, redoc, nginx_status, metrics — строго внутри префикса цели; robots/sitemap/actuator/server-status/*.axd/js.map не опрашиваются) | Небольшой фиксированный словарь (≤ 25 путей): `/robots.txt`, `/sitemap.xml`, `/swagger`, `/swagger/index.html`, `/openapi.json`, `/.git/HEAD`, `/.env`, `/metrics`, `/actuator`, `/server-status`, `/trace.axd`, `/elmah.axd`, directory listing, `*.js.map` (из ссылок на JS на главной), debug/stack-trace на заведомо несуществующем пути | **Защита от soft-404 у React SPA:** сначала запросить заведомо случайный путь (`/zz-<random>`) и запомнить «отпечаток» (статус, длина, хеш тела, Content-Type); путь засчитывается, только если ответ **отличается** от отпечатка И содержимое соответствует ожидаемому (`.git/HEAD` начинается с `ref:`; `.env` содержит `KEY=`; swagger — JSON с `openapi`/`swagger`; не HTML-оболочка SPA). Никакого брутфорса, без рекурсии, не читать секреты целиком — в Evidence максимум первые ~200 символов, значения маскировать |
-| 6 | `internal/fingerprint/` + `internal/checks/cve.go` | Извлечение (продукт, версия) из Server/X-Powered-By/X-AspNet-Version/баннеров/HTML (`<meta generator>`, версии JS-библиотек), нормализация в CPE; матч с локальной базой CVE (`data/cve/*.json`, срез NVD/БДУ ФСТЭК, `go:embed` или файл) по диапазонам версий; CVSS v3.1: балл + вектор + источник | **Никакой отправки URL наружу**; онлайн (NVD/OSV) — только (продукт, версия). Совпадение только по версии → `potential`; версия не определена → не искать. Проверить поддержанные/«backported» версии (дистрибутивные пакеты) → `potential` + Limitation. Severity по CVSS: ≥9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low |
+| 6 | ✅ **РЕАЛИЗОВАНО как `internal/cve` + стадия `cve_lookup` в оркестраторе** (вместо `internal/fingerprint` и `checks/cve.go`; сопоставление — пост-обработка по уже собранным services) | Извлечение (продукт, версия) из Server/X-Powered-By/X-AspNet-Version/баннеров/HTML (`<meta generator>`, версии JS-библиотек), нормализация в CPE; матч с локальной базой CVE (`data/cve/*.json`, срез NVD/БДУ ФСТЭК, `go:embed` или файл) по диапазонам версий; CVSS v3.1: балл + вектор + источник | **Никакой отправки URL наружу**; онлайн (NVD/OSV) — только (продукт, версия). Совпадение только по версии → `potential`; версия не определена → не искать. Проверить поддержанные/«backported» версии (дистрибутивные пакеты) → `potential` + Limitation. Severity по CVSS: ≥9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low |
 | 7 | `internal/web/` + `cmd/audit` (флаг `-serve :8080`) | **Встроенный Web UI через `go:embed`** (`internal/web/static/*`): ввод URL / загрузка файла целей, поле фильтра портов, запуск, статус по целям и модулям (polling `/api/jobs/{id}`), просмотр отчётов (отдача сгенерированных HTML/MD/JSON), понятные ошибки, история запусков | Это +5 баллов по П2; слушать по умолчанию только `127.0.0.1`; использовать существующие `orchestrator.RunBatch` и `report.*`, не дублировать логику |
 | 8 | Чистка (Т2) | Прогон по 10 стендам, ручная вычитка каждой находки, удаление/понижение сомнительных; фиксация в Limitations того, что не проверено | Лучше пропустить находку, чем выдать ложную |
 | 9 | Сдача | README (раздел 6.2 правил: шкала критичности, ограничения, лицензии, использованные ИИ-инструменты), `docs/` архитектура 1–2 стр., видео ≤ 3 мин (без реальных URL), презентация | Скриншоты/видео — с замаскированными URL |

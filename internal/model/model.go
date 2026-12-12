@@ -102,9 +102,11 @@ type Finding struct {
 	SeverityRationale string        `json:"severity_rationale"`
 	CVE               []string      `json:"cve,omitempty"`
 	CVSSv31           *float64      `json:"cvss_v31,omitempty"`
+	CVSSVector        string        `json:"cvss_vector,omitempty"` // вектор CVSS:3.1/... (только вместе с CVE/CVSS)
 	CVSSSource        string        `json:"cvss_source,omitempty"`
 	Evidence          string        `json:"evidence"`
 	Recommendation    string        `json:"recommendation"`
+	Category          string        `json:"category,omitempty"` // например "cve" для находок стадии cve_lookup
 	Module            string        `json:"module"`
 	ObservedAt        time.Time     `json:"observed_at"`
 }

@@ -46,6 +46,9 @@ go build -o bin/audit ./cmd/audit
 | `-rps` | 2 | запросов в секунду на **хост** (общий лимитер для всех целей и модулей одного хоста); допустимо от >0 до 2, **жёсткий потолок 2**; вне диапазона — ошибка, код 2 |
 | `-timeout` | 10s | таймаут одного запроса (таймаут модуля = 3×) |
 | `-concurrency` | 3 | число одновременно сканируемых целей |
+| `-cve` | true | стадия `cve_lookup`: сопоставление найденных `(product, version)` с CVE и реальным CVSS v3.1 (встроенный оффлайн-каталог). Без версии — компонент пропускается |
+| `-cve-online` | false | дополнительно спрашивать NVD (CPE) и OSV.dev; **наружу уходит строго `(product, version)`** — никаких URL/IP/доменов/путей/заголовков целей; при ошибке или таймауте — мягкий откат на оффлайн-каталог и Limitation |
+| `-cve-cache` | пусто | файл локального кэша онлайн-ответов (JSON, срок годности 7 суток; используется только с `-cve-online`) |
 | `-list-checks` | — | вывести зарегистрированные модули |
 
 ## Модули проверок
@@ -58,6 +61,16 @@ go build -o bin/audit ./cmd/audit
 | `http_security` | Раздел 3.3 кейса, HTTP: Content-Security-Policy (отсутствие/ослабленная — только для HTML), Referrer-Policy, Permissions-Policy (только HTML), слабый HSTS (`max-age` < 180 дней), флаги cookies (`HttpOnly`, `Secure` на HTTPS, `SameSite`; значение cookie в отчёте маскируется `<redacted>`, нестандартные атрибуты — `<redacted-attr>`), CORS (один GET с тестовым `Origin: https://audit-cors-check.invalid`: принятие Origin + credentials — high, формулировка наблюдательная, риск зависит от чувствительности эндпоинта; `*` без credentials не находка; ответ CORS-пробы ≥400 не оценивается), `OPTIONS` (Allow с PUT/DELETE/CONNECT/PROPFIND — potential) и один `TRACE` (confirmed только при эхо маркера). Ответы `>=400` и редиректы вне scope не анализируются (partial + ограничение). Не дублирует `http_baseline` |
 | `auth_audit` | Раздел 3.3 кейса, аутентификация (строго пассивно, один GET): `WWW-Authenticate` (в т.ч. на 401) — Basic по HTTP (high) / по HTTPS (info), NTLM/Negotiate по HTTP (medium) / по HTTPS (info). **Активный обмен NTLM Type 1 не выполняется** (это пишется в ограничения). HTML-формы с полем пароля (только 2xx text/html): страница по HTTP → high; HTTPS-страница с `action="http://…"` → high. Evidence — только URL и значение action |
 | `exposure_audit` | Раздел 3.4 кейса, служебные файлы: 12 фиксированных путей (`.env`, `.git/HEAD`, `appsettings.json`, `appsettings.Development.json`, `web.config`, `swagger/v1/swagger.json`, `openapi.json`, `swagger/index.html`, `docs`, `redoc`, `nginx_status`, `metrics`) **строго внутри префикса URL цели** (для `/team-03/app1` — `/team-03/app1/.env`, корень хоста не опрашивается), без редиректов и перебора. Калибровка soft-404 (SPA): два заведомо несуществующих пути; находка — только ответ 200, отличный от калибровки и прошедший проверку содержимого. **Значения секретов в отчёт не попадают** — только имена ключей/секций. Отладочные страницы и трассировки стека (ASP.NET, Python/Django/Werkzeug, IIS) — по уже полученным ответам, medium |
+
+## Стадия cve_lookup (раздел 3.5 кейса)
+
+Пост-обработка после всех проверок: берёт уже собранные `services` (tcp_banner, http_baseline…) и находки раскрытия версий (`Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version`) — **новых запросов к цели не делает**. Покрыты: nginx, IIS, Apache HTTP Server, OpenSSH, ASP.NET, Python, Werkzeug, Django, Flask, gunicorn, uvicorn, MySQL, MariaDB, PostgreSQL, Redis, PHP, Tomcat, Node.js, Express.
+
+- **Версия неизвестна** (`unknown`/пусто/без цифр, «nginx» без номера) → компонент пропускается, **CVE и CVSS не выдумываются**; в ограничения пишется «сопоставление с CVE пропущено для компонентов с неизвестной версией (…)».
+- **Слой 1 — встроенный каталог** (`internal/cve/catalog.go`, 71 CVE): реальные записи NVD с точными диапазонами затронутых версий, базовой оценкой и вектором CVSS v3.1 (сверено с NVD REST API 2.0 на 12.12.2026; тест пересчитывает каждый балл по вектору). Если у NVD нет CVSS v3.1 (например, CVE-2016-6662) — CVE в каталог не включена.
+- **Слой 2 — онлайн (`-cve-online`)**: NVD (`cpeName` из продукта и версии) и OSV.dev (PyPI/npm-пакеты: Django, Flask, Werkzeug, gunicorn, uvicorn, Express). Принимаются только записи с CVSS v3.1, согласованным с вектором; максимум 15 CVE на компонент (по убыванию CVSS). Лимит NVD без ключа — 5 запросов/30 с, поэтому запросы идут с интервалом 6.5 с и общим бюджетом 45 с на цель.
+- **Находки**: статус всегда `potential` (версия взята из баннера, возможен бэкпорт исправления дистрибутивом); `module=cve_lookup`, `category=cve`, заполнены `cve`, `cvss_v31`, `cvss_vector`, `cvss_source` (`NVD (offline catalog)` / `NVD API` / `OSV.dev`; для оценок CNA/ADP — с пометкой). Критичность строго по CVSS: ≥9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low. В Evidence — баннер/версия, сработавший диапазон, вектор, ссылка на NVD. Дедупликация по `(CVE, product, version)`. CVSS у находок без CVE не присваивается.
+- В Markdown/HTML-отчётах CVE — ссылки на NVD, отдельно выводятся вектор и источник оценки.
 
 ## Коды возврата
 

@@ -36,8 +36,9 @@
 <div>Компонент</div><div>{{.Component}}{{if .Version}} {{.Version}}{{end}}{{portNote .}}</div>
 <div>Описание</div><div>{{.Description}}</div>
 <div>Критичность</div><div>{{.Severity.Label}}. {{.SeverityRationale}}</div>
-{{if .CVE}}<div>CVE</div><div>{{join .CVE ", "}}</div>{{end}}
+{{if .CVE}}<div>CVE</div><div>{{cveLinks .CVE}}</div>{{end}}
 <div>CVSS v3.1</div><div>{{cvss .}}</div>
+{{if .CVSSVector}}<div>Вектор CVSS</div><div>{{.CVSSVector}}</div>{{end}}
 <div>Свидетельство</div><div><pre>{{.Evidence}}</pre></div>
 <div>Рекомендация</div><div>{{.Recommendation}}</div>
 </div>
