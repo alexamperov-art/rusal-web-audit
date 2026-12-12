@@ -1,0 +1,35 @@
+{
+  "id": "apache-server-status",
+  "name": "Открыта страница Apache mod_status (/server-status)",
+  "severity": "medium",
+  "category": "exposure",
+  "description": "Страница mod_status доступна без ограничений: раскрывает версию сервера, адреса клиентов и запрашиваемые URL (в т.ч. с параметрами).",
+  "recommendation": "Ограничить <Location /server-status> директивой Require ip (только адреса мониторинга) или отключить mod_status; ExtendedStatus Off.",
+  "cwe": "CWE-200",
+  "severity_rationale": "Подтверждено характерными маркерами страницы mod_status. Утечка адресов клиентов и URL может раскрыть токены в параметрах.",
+  "method": "GET",
+  "paths": [
+    "server-status"
+  ],
+  "matchers": [
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "Apache Server Status for",
+        "Server Version:"
+      ],
+      "condition": "and",
+      "case_insensitive": true
+    }
+  ],
+  "extractors": [
+    {
+      "type": "regex",
+      "part": "body",
+      "pattern": "Server Version:\\s*(?:<[^>]+>\\s*)?Apache/(\\d+\\.\\d+\\.\\d+)",
+      "product": "Apache HTTP Server",
+      "version_group": 1
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+[
+  {
+    "id": "npm-package-json",
+    "name": "Доступен манифест зависимостей package.json",
+    "severity": "low",
+    "category": "exposure",
+    "description": "Файл package.json доступен из веба: раскрывает зависимости и их версии, скрипты сборки.",
+    "recommendation": "Не публиковать исходные манифесты: исключить их из каталога статики/образа или запретить отдачу на веб-сервере.",
+    "cwe": "CWE-538",
+    "severity_rationale": "Подтверждено JSON-структурой манифеста (name + dependencies/devDependencies), не HTML.",
+    "method": "GET",
+    "paths": [
+      "package.json"
+    ],
+    "matchers": [
+      {
+        "type": "regex",
+        "part": "body",
+        "values": [
+          "^\\s*\\{"
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "\"name\""
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "\"dependencies\"",
+          "\"devDependencies\""
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "<!doctype html",
+          "<html"
+        ],
+        "negative": true,
+        "case_insensitive": true
+      }
+    ]
+  },
+  {
+    "id": "composer-json",
+    "name": "Доступен манифест зависимостей composer.json",
+    "severity": "low",
+    "category": "exposure",
+    "description": "Файл composer.json (PHP) доступен из веба: раскрывает зависимости и их версии.",
+    "recommendation": "Не публиковать composer.json/composer.lock: держать document root на каталоге public/ или запретить отдачу файлов.",
+    "cwe": "CWE-538",
+    "severity_rationale": "Подтверждено JSON-структурой манифеста (require), не HTML.",
+    "method": "GET",
+    "paths": [
+      "composer.json"
+    ],
+    "matchers": [
+      {
+        "type": "regex",
+        "part": "body",
+        "values": [
+          "^\\s*\\{"
+        ]
+      },
+      {
+        "type": "regex",
+        "part": "body",
+        "values": [
+          "\"require(-dev)?\"\\s*:\\s*\\{"
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "<!doctype html",
+          "<html"
+        ],
+        "negative": true,
+        "case_insensitive": true
+      }
+    ]
+  }
+]

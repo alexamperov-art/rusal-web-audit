@@ -116,7 +116,10 @@ func portFilterText(pf model.PortFilter) string {
 	if pf.Mode == model.PortModeCustom {
 		return fmt.Sprintf("custom: %s (%d портов + порт из URL)", pf.Raw, len(pf.Ports))
 	}
-	return "url_only — только порт из URL (80/443 по умолчанию)"
+	if pf.CSVPorts {
+		return "порты из списка целей (колонки http_port, https_port, extra_port) и порт из URL; флаг -ports не задан"
+	}
+	return "порт из URL (80 для http, 443 для https); флаг -ports не задан, в списке целей нет дополнительных портов"
 }
 
 // WriteTarget пишет <slug>.json/.md/.html в dir и возвращает пути файлов.

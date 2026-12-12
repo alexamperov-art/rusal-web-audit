@@ -1,0 +1,56 @@
+{
+  "id": "openapi-spec-alt-paths",
+  "name": "Открытая спецификация OpenAPI/Swagger (альтернативные пути)",
+  "severity": "low",
+  "category": "exposure",
+  "description": "Машиночитаемая спецификация API доступна без аутентификации по стандартному пути springdoc/swagger: она раскрывает перечень эндпоинтов и параметров.",
+  "recommendation": "Если API не публичный — закрыть спецификацию аутентификацией или отключить её в production (springdoc.api-docs.enabled=false).",
+  "cwe": "CWE-200",
+  "severity_rationale": "Подтверждено содержимым (JSON с ключом openapi/swagger и разделом paths). Само раскрытие спецификации — низкий риск.",
+  "method": "GET",
+  "paths": [
+    "swagger.json",
+    "v3/api-docs"
+  ],
+  "matchers": [
+    {
+      "type": "regex",
+      "part": "body",
+      "values": [
+        "^\\s*\\{"
+      ]
+    },
+    {
+      "type": "regex",
+      "part": "body",
+      "values": [
+        "\"(openapi|swagger)\"\\s*:\\s*\"[23]\\."
+      ]
+    },
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "\"paths\""
+      ]
+    },
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "<!doctype html",
+        "<html"
+      ],
+      "negative": true,
+      "case_insensitive": true
+    }
+  ],
+  "extractors": [
+    {
+      "type": "regex",
+      "part": "body",
+      "pattern": "\"info\"\\s*:\\s*\\{[^{}]*\"version\"\\s*:\\s*\"v?(\\d+\\.\\d+(?:\\.\\d+)?)\"",
+      "version_group": 1
+    }
+  ]
+}

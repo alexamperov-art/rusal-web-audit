@@ -13,6 +13,7 @@
     tls_audit: "Сертификат (срок, имя, цепочка, ключ), TLS 1.0/1.1, слабые шифры, редирект HTTP → HTTPS.",
     http_security: "CSP, Referrer-Policy, Permissions-Policy, HSTS, флаги cookies, CORS, методы OPTIONS/TRACE.",
     auth_audit: "Пассивный разбор WWW-Authenticate (Basic/NTLM/Negotiate) и форм пароля по HTTP — без подбора и NTLM-handshake.",
+    template_audit: "Пассивный движок шаблонов в стиле Nuclei: 13 путей (Actuator, OpenAPI, /version, Prometheus, wp-json, server-status, package.json…), только GET/HEAD, защита от SPA-fallback, версии → CVE.",
     exposure_audit: "12 служебных путей внутри префикса цели (.env, .git, swagger, metrics…), защита от soft-404; значения секретов не читаются."
   };
   var BASIC = ["http_baseline", "tls_audit", "http_security"];

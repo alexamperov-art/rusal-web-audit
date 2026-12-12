@@ -8,8 +8,8 @@
 
 | # | Шаг | Результат |
 |---|---|---|
-| 1 | Проверка окружения: `go version` | go1.27.3 linux/amd64, `go` в PATH (/usr/local/bin/go) |
-| 2 | `go.mod` | `module rusal-web-audit`, `go 1.27`, внешних зависимостей нет |
+| 1 | Проверка окружения: `go version` | go1.27.3 linux/amd64, `go` в PATH (/usr/local/bin/go); итоговые проверки на go1.22.12 |
+| 2 | `go.mod` | `module rusal-web-audit`, `go 1.22` (сначала было 1.27, понижено в шаге 3.1), внешних зависимостей нет |
 | 3 | `internal/model` | Severity(+вес, +русские подписи), FindingStatus, Finding, PortFilter, Target(+Slug), ServiceInfo, CheckResult, TargetReport, TargetSummaryRow, SummaryReport, MakeID |
 | 4 | `internal/scope` | ParsePortFilter (списки/диапазоны, 1..65535, дедуп, лимит 1000), ParseTarget (http/https, нормализация, AllowedPorts), SameHost |
 | 5 | `internal/targets` | LoadFromFile: .txt/.csv, комментарии, BOM, дедуп по нормализованному URL, LoadError по битым строкам |
@@ -279,9 +279,29 @@ Smoke-тест бинарника на локальных моках (HTTP 18081
 - **Тесты (новые):** `ratelimit/bug_test.go`, `orchestrator/review_test.go`, `cmd/audit/{review,auth,signal_unix}_test.go`, `web/{auth,review,retry}_test.go`, расширенный `web/diff_test.go`, `report/batch_test.go`, `checks/review_forms_test.go`, дополнения `cve/online_test.go`.
 - **Совместимость:** ID/заголовки/компоненты CVE-находок изменились в Шаге 9, а ключ Diff — в Шаге 10, поэтому Diff между запусками «до» и «после» этих шагов покажет находки как новые/не перепроверенные.
 
+## Шаг 11: пассивный движок шаблонов (в стиле Nuclei) и правила OWASP ZAP
+
+Функциональность повторена внутри проекта (stdlib, go 1.22), без внешних бинарников и зависимостей; строго пассивно, ≤ 2 req/s на хост. Тесты — только синтетические `httptest`-моки.
+
+- **Модуль `template_audit`** (`internal/checks/template_engine.go`, шаблоны `internal/checks/templates/*.json` через `go:embed`, флаг `-templates-dir` для пользовательских JSON). Формат: `id`, `name`, `severity` (info…critical), `category` (technology/exposure/misconfig), `description`, `recommendation`, `cwe`, `severity_rationale`, `status` (confirmed/potential), `method` (**только GET/HEAD**, проверяется при загрузке), `paths` (относительные, без `..`, `%2e`, `?`, `#`, схем; ≤ 8), `matchers` (`status`/`word`/`regex`/`header`, `part` body/header/all, `condition` and/or, `negative`, `case_insensitive`), `matchers_condition` (and по умолчанию), `extractors` (regex, `product` — литерал или `$N`, `version_group`; версия проверяется строгим шаблоном). Неизвестные поля JSON, дубликат `id`, шаблон без позитивного word/regex/header-matcher или с `part: body` у HEAD — ошибка загрузки (CLI: код 2).
+- **Защита от ложных срабатываний:** калибровочный GET на несуществующий путь — ответ, совпадающий с ним (SPA-fallback, JSON catch-all, в т.ч. с эхом пути), не анализируется; без matcher статуса засчитываются только 2xx; во встроенных JSON-шаблонах негативные matchers на `<!doctype html`/`<html`, проверки Content-Type и структурных ключей.
+- **Запросы:** один запрос на уникальный путь (несколько шаблонов на одном пути — один GET), общий лимитер хоста, scope (строго внутри префикса URL цели, без редиректов), таймауты, `-ca-file`, 429/Retry-After (`PauseError` → partial). Пути, которые опрашивает `exposure_audit`, шаблонами не запрашиваются. Встроенные: 13 путей + 1 калибровка ≈ 7 с при 2 req/s.
+- **Встроенные шаблоны (10):** `spring-boot-actuator-info` (`actuator/info`, low, версия Spring Boot → компонент), `spring-boot-actuator-env` (`actuator/env`, medium, значения не копируются), `openapi-spec-alt-paths` (`swagger.json`, `v3/api-docs`, low), `app-version-endpoint` (`version`, `api/version`, `api/v1/version`, info), `prometheus-actuator-metrics` (`actuator/prometheus`, low, Go/Prometheus → компоненты), `wordpress-rest-api` (`wp-json/`, info), `apache-server-status` (`server-status`, medium, Apache → компонент), `npm-package-json`, `composer-json` (low), `graphql-ide` (`graphql`, GraphiQL/Playground, low).
+- **Связка с CVE:** извлечённые (product, version) попадают в `CheckResult.Components` (`kind: template`, основание `template <id>: <path>`) и проверяются `cve_lookup`; в `componentProducts`/NVD CPE добавлены Spring Boot (`vmware:spring_boot`), Go (`golang:go`), Prometheus.
+- **Правила в стиле OWASP ZAP** (`internal/checks/zap_rules.go`, по уже полученному ответу `GET /` модуля `http_security`, 0 доп. запросов): CSP (10055) — `'unsafe-inline'` (без nonce/hash/`strict-dynamic`) или `'unsafe-eval'` → low, источники-шаблоны `*`/`http:`/`https:`/`data:` в `script-src`/`default-src` (без `strict-dynamic`) → medium (находка «Ослабленная политика Content-Security-Policy» расширена); Mixed Content (10040) — `<script src>`, `<link rel=stylesheet>`, `<iframe>`/`<frame>`/`<embed src>`, `<object data>` по `http://` на HTTPS-странице → medium, форма без пароля с `action=http://` → low (комментарии, `<template>`, `<noscript>`, `<textarea>`, `<style>`, тела скриптов исключаются); частный IPv4 (RFC 1918) в `X-Backend-Server`/`X-Upstream`/`Content-Location`/`Via`/`X-Real-Server` (2) → low; `X-Debug-Token`/`X-Debug-Token-Link` (Symfony Profiler) → medium; страница с формой пароля без `Cache-Control: no-store` (10015) → low. Трассировки стека (10023) — расширена `exposure_audit.debugSignature`: Go panic + `goroutine N [running]:`, Java (исключение + ≥ 2 кадра `at …(File.java:N)`), PHP `Fatal error: … in *.php` (без дублирования находок).
+- **Прочее:** `Registry.Replace`; Web UI получает полный реестр (с пользовательскими шаблонами) и карточку модуля `template_audit`; `-list-checks` выводит шаблоны. В `TestBatchIntegration` бюджет модулей увеличен (все цели теста на 127.0.0.1 делят лимитер 2 req/s).
+- **Тесты (новые):** `checks/template_engine_test.go` (валидация, matchers, extractors, дедуп запросов, SPA-fallback/JSON catch-all/HTML-под-JSON → 0 находок, scope префикса, `-templates-dir`, end-to-end Apache 2.4.49 → CVE-2021-41773), `checks/zap_rules_test.go` (позитив/негатив по каждому правилу, `<script src="http://…">` в комментарии → нет Mixed Content, 0 доп. запросов, сигнатуры стек-трейсов), `cmd/audit/templates_flag_test.go`, расширен CSP-тест в `http_security_test.go`.
 ## Известные ограничения каркаса
 
-- Реализованы `http_baseline`, `tcp_banner`, `tls_audit`, `http_security`, `auth_audit` и `exposure_audit`. CVE/CVSS — стадия `cve_lookup` (Шаг 6); веб-UI — Шаг 7 (`-web`). Активный NTLM Type 1 намеренно не выполняется.
+- Реализованы `http_baseline`, `tcp_banner`, `tls_audit`, `http_security`, `auth_audit`, `exposure_audit` и `template_audit`. CVE/CVSS — стадия `cve_lookup` (Шаг 6); веб-UI — Шаг 7 (`-web`). Активный NTLM Type 1 намеренно не выполняется.
 - Фильтр портов используется модулем `tcp_banner` (`Target.AllowedPorts`).
 - Частота запросов жёстко ограничена: не более 2 req/s на хост (по умолчанию 2). Внешние сканеры не используются.
 - IDN-хосты нужно указывать в punycode.
+
+## Шаг 12: финальные правки перед сдачей
+
+- `tls_audit`: убрана ложная находка «Промежуточный сертификат цепочки TLS вне срока действия» для цепочек, где лист просрочен, а промежуточный и корневой сертификаты действуют сейчас. Добавлен тест `TestTLSAuditExpiredLeafUnderValidIntermediateNoFalseChainFinding`.
+- `http_baseline`: убрана устаревшая фраза «отдельный TLS-модуль (не реализован)».
+- Сводный отчёт: подпись «Фильтр портов» перестала называть режим `url_only` и различает порты из URL и порты из списка целей. Тест `TestPortFilterText`.
+- `zap_rules.go`: добавлен пассивный Mixed Content (img, audio, video, source), критичность low. Тест `TestZAPPassiveMixedContent`.
+- Документация: добавлен LICENSE (MIT), переписаны README.md и docs/ARCHITECTURE.md.

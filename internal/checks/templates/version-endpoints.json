@@ -1,0 +1,57 @@
+{
+  "id": "app-version-endpoint",
+  "name": "Эндпоинт версии приложения доступен без аутентификации",
+  "severity": "info",
+  "category": "technology",
+  "description": "Служебный эндпоинт возвращает JSON с версией приложения или компонентов.",
+  "recommendation": "Если версия не нужна внешним клиентам — убрать эндпоинт или закрыть его аутентификацией; не публиковать версии фреймворков.",
+  "cwe": "CWE-200",
+  "severity_rationale": "Наблюдение: подтверждено JSON-ответом с ключом version (не HTML).",
+  "method": "GET",
+  "paths": [
+    "version",
+    "api/version",
+    "api/v1/version"
+  ],
+  "matchers": [
+    {
+      "type": "header",
+      "values": [
+        "Content-Type: json"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "type": "regex",
+      "part": "body",
+      "values": [
+        "^\\s*\\{"
+      ]
+    },
+    {
+      "type": "regex",
+      "part": "body",
+      "values": [
+        "\"version\"\\s*:\\s*\"[^\"<>]{1,40}\""
+      ]
+    },
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "<!doctype html",
+        "<html"
+      ],
+      "negative": true,
+      "case_insensitive": true
+    }
+  ],
+  "extractors": [
+    {
+      "type": "regex",
+      "part": "body",
+      "pattern": "\"version\"\\s*:\\s*\"v?(\\d+\\.\\d+(?:\\.\\d+)?)\"",
+      "version_group": 1
+    }
+  ]
+}

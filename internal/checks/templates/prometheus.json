@@ -1,0 +1,58 @@
+{
+  "id": "prometheus-actuator-metrics",
+  "name": "Открыты метрики Prometheus (/actuator/prometheus)",
+  "severity": "low",
+  "category": "exposure",
+  "description": "Метрики в формате Prometheus доступны без аутентификации: раскрывают внутренние имена, версии рантайма и нагрузку. Путь /metrics проверяет exposure_audit.",
+  "recommendation": "Закрыть эндпоинт метрик аутентификацией или ограничить доступ сетью мониторинга.",
+  "cwe": "CWE-200",
+  "severity_rationale": "Подтверждено форматом экспозиции Prometheus (# HELP и # TYPE в text/plain).",
+  "method": "GET",
+  "paths": [
+    "actuator/prometheus"
+  ],
+  "matchers": [
+    {
+      "type": "header",
+      "values": [
+        "Content-Type: text/plain"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "# HELP ",
+        "# TYPE "
+      ],
+      "condition": "and"
+    },
+    {
+      "type": "word",
+      "part": "body",
+      "values": [
+        "<!doctype html",
+        "<html"
+      ],
+      "negative": true,
+      "case_insensitive": true
+    }
+  ],
+  "extractors": [
+    {
+      "type": "regex",
+      "part": "body",
+      "pattern": "go_info\\{version=\"go(\\d+\\.\\d+(?:\\.\\d+)?)\"\\}",
+      "product": "Go",
+      "version_group": 1
+    },
+    {
+      "type": "regex",
+      "part": "body",
+      "pattern": "prometheus_build_info\\{[^}]*version=\"(\\d+\\.\\d+\\.\\d+)\"",
+      "product": "Prometheus",
+      "version_group": 1
+    }
+  ]
+}

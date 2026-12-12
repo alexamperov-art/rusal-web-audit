@@ -1,12 +1,3 @@
-# Test binaries produced by `go test -c`
 *.test
-
-# Local build output
 bin/
-*.exe
-
-# Generated scan reports (default `-out` directory)
 reports/
-
-# macOS
-.DS_Store
