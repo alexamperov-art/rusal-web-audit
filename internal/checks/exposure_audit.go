@@ -355,7 +355,8 @@ func targetPrefix(t model.Target) (*url.URL, bool, error) {
 func (ExposureAudit) Run(ctx context.Context, target model.Target, cfg Config) (res model.CheckResult) {
 	start := time.Now()
 	res = model.CheckResult{Module: exposureAuditName, Status: model.CheckOK, Findings: []model.Finding{}, Services: []model.ServiceInfo{}}
-	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
+	bo := &backoffTracker{}
+	defer func() { bo.apply(&res); res.DurationMs = time.Since(start).Milliseconds() }()
 	lim := func(s string, partial bool) {
 		res.Limitation = joinLim(res.Limitation, s)
 		if partial && res.Status == model.CheckOK {
@@ -382,7 +383,7 @@ func (ExposureAudit) Run(ctx context.Context, target model.Target, cfg Config) (
 		f.ID = model.MakeFindingID("EXP", f)
 		res.Findings = append(res.Findings, f)
 	}
-	f := &scopedFetcher{target: target, cfg: cfg, follow: false}
+	f := &scopedFetcher{target: target, cfg: cfg, follow: false, bo: bo}
 	var debugHits []string
 	checkDebug := func(u string, code int, body []byte) {
 		if sig := debugSignature(body); sig != "" {

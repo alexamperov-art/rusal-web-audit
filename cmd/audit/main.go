@@ -9,15 +9,23 @@
 //	4 — ни одна цель не была просканирована
 //	5 — часть целей не просканирована (отчёты сформированы)
 //	130 — прервано пользователем
+//
+// Режим Web UI: -web 127.0.0.1:8080 (":8080" и адрес без хоста привязываются к 127.0.0.1;
+// non-loopback адреса, например 0.0.0.0, требуют явного -web-allow-remote). История и отчёты — в -out/runs/<run_id>/.
 package main
 
 import (
 	"context"
+	"crypto/x509"
 	"flag"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
+	"strings"
+	"syscall"
 	"time"
 
 	"rusal-web-audit/internal/checks"
@@ -27,6 +35,7 @@ import (
 	"rusal-web-audit/internal/report"
 	"rusal-web-audit/internal/scope"
 	"rusal-web-audit/internal/targets"
+	"rusal-web-audit/internal/web"
 )
 
 func main() { os.Exit(run(os.Args[1:])) }
@@ -45,6 +54,10 @@ func run(args []string) int {
 		cveFlag     = fs.Bool("cve", true, "стадия cve_lookup: сопоставление найденных (product, version) с CVE и CVSS v3.1 (встроенный оффлайн-каталог; без версии вывод не делается)")
 		cveOnline   = fs.Bool("cve-online", false, "дополнительно запрашивать NVD/OSV.dev; наружу уходит ТОЛЬКО (product, version), никаких URL/IP/доменов целей; при ошибке — откат на оффлайн-каталог")
 		cveCache    = fs.String("cve-cache", "", "файл локального кэша онлайн-ответов CVE (используется только с -cve-online)")
+		caFile      = fs.String("ca-file", "", "PEM-файл с дополнительными доверенными корневыми/промежуточными CA (добавляются к системным корням) для проверки TLS-сертификатов")
+		checksFlag  = fs.String("checks", "", "модули через запятую (например «http_baseline,tls_audit»); пусто = все (см. -list-checks)")
+		webFlag     = fs.String("web", "", "запустить встроенный Web UI на адресе, например 127.0.0.1:8080 («:8080» = 127.0.0.1:8080); пусто = обычный CLI-режим")
+		webRemote   = fs.Bool("web-allow-remote", false, "разрешить -web на non-loopback адресе (0.0.0.0, IP сети); по умолчанию запрещено")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -60,6 +73,30 @@ func run(args []string) int {
 		return 0
 	}
 
+	var checkNames []string
+	for _, c := range strings.Split(*checksFlag, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			checkNames = append(checkNames, c)
+		}
+	}
+	sub, err := reg.Subset(checkNames)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка в -checks:", err)
+		return 2
+	}
+	if len(checkNames) > 0 {
+		reg = sub
+	}
+
+	if *webFlag != "" {
+		return runWeb(webParams{addr: *webFlag, allowRemote: *webRemote, out: *outFlag, timeout: *timeoutFlag,
+			concurrency: *concFlag, caFile: *caFile, cveCache: *cveCache, checks: checkNames,
+			hasTargets: *urlFlag != "" || *targetsFlag != ""})
+	}
+	if *webRemote {
+		fmt.Fprintln(os.Stderr, "предупреждение: -web-allow-remote действует только вместе с -web")
+	}
+
 	if (*urlFlag == "") == (*targetsFlag == "") {
 		fmt.Fprintln(os.Stderr, "ошибка: укажите ровно один из флагов -url или -targets")
 		fs.Usage()
@@ -73,6 +110,16 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "ошибка: -rps должен быть в диапазоне (0, 2]")
 		return 2
 	}
+	var rootCAs *x509.CertPool
+	if *caFile != "" {
+		pool, _, err := checks.LoadCAPool(*caFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ошибка в -ca-file:", err)
+			return 2
+		}
+		rootCAs = pool
+	}
+
 	pf, err := scope.ParsePortFilter(*portsFlag)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ошибка в -ports:", err)
@@ -122,6 +169,8 @@ func run(args []string) int {
 		PortFilter:     pf,
 		Logf:           logf,
 		CVE:            cve.Options{Enabled: *cveFlag, Online: *cveFlag && *cveOnline, CachePath: *cveCache},
+		RootCAs:        rootCAs,
+		CAFile:         *caFile,
 	}
 	if *cveOnline && !*cveFlag {
 		logf("предупреждение: -cve-online игнорируется, так как -cve=false")
@@ -167,5 +216,92 @@ func run(args []string) int {
 	case summary.FailedTargets > 0:
 		return 5
 	}
+	return 0
+}
+
+type webParams struct {
+	addr        string
+	allowRemote bool
+	out         string
+	timeout     time.Duration
+	concurrency int
+	caFile      string
+	cveCache    string
+	checks      []string
+	hasTargets  bool
+}
+
+// runWeb запускает Web UI поверх того же оркестратора и генератора отчётов.
+// -ca-file читается только здесь, из флага CLI; браузер путь к файлу на сервере не передаёт.
+func runWeb(p webParams) int {
+	addr, err := web.ValidateListenAddr(p.addr, p.allowRemote)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка в -web:", err)
+		return 2
+	}
+	if p.hasTargets {
+		fmt.Fprintln(os.Stderr, "ошибка: в режиме -web цели задаются через интерфейс; не указывайте -url/-targets")
+		return 2
+	}
+	if p.concurrency < 1 || p.timeout <= 0 {
+		fmt.Fprintln(os.Stderr, "ошибка: -concurrency должен быть >= 1, -timeout > 0")
+		return 2
+	}
+	var rootCAs *x509.CertPool
+	if p.caFile != "" {
+		pool, _, err := checks.LoadCAPool(p.caFile)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "ошибка в -ca-file:", err)
+			return 2
+		}
+		rootCAs = pool
+	}
+	logger := log.New(os.Stderr, "", log.Ltime)
+	logf := func(format string, a ...any) { logger.Printf(format, a...) }
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка: не удалось открыть", addr+":", err)
+		return 1
+	}
+	mgr, err := web.NewRunManager(web.ManagerOptions{
+		OutDir: p.out, DefaultChecks: p.checks, RootCAs: rootCAs, CAFile: p.caFile,
+		RequestTimeout: p.timeout, Concurrency: p.concurrency,
+		CVE:      cve.Options{CachePath: p.cveCache},
+		SelfAddr: ln.Addr().String(), Logf: logf,
+	})
+	if err != nil {
+		ln.Close()
+		fmt.Fprintln(os.Stderr, "ошибка:", err)
+		return 1
+	}
+	srv := &http.Server{
+		Handler:           web.NewHandler(mgr, web.ServerOptions{AllowRemote: p.allowRemote}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	fmt.Printf("Web UI: http://%s/  (отчёты и история: %s/runs; Ctrl+C — остановка)\n", ln.Addr().String(), p.out)
+	if p.allowRemote {
+		logf("предупреждение: Web UI доступен из сети (-web-allow-remote); аутентификации нет — ограничьте доступ на уровне сети")
+	}
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		if err != nil && err != http.ErrServerClosed {
+			fmt.Fprintln(os.Stderr, "ошибка Web UI:", err)
+			return 1
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	mgr.Shutdown(sctx) // отменяет активный запуск и ждёт записи частичных отчётов
+	_ = srv.Shutdown(sctx)
+	fmt.Println("Web UI остановлен")
 	return 0
 }

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>РУСАЛ-веб-аудит — консоль AppSec</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true">◈</span><h1>РУСАЛ-веб-аудит</h1></div>
+  <span id="hdrStatus" class="pill st-ready" title="Состояние сканера">Готов</span>
+  <span class="chip" id="hdrCA" title="Дополнительный доверенный CA задаётся только флагом -ca-file при запуске сервера">CA: —</span>
+  <span class="chip" id="hdrRPS" title="Жёсткий потолок частоты запросов на хост">≤ 2 req/s</span>
+  <span class="spacer"></span>
+  <div class="seg" role="group" aria-label="Тема оформления">
+    <button type="button" id="themeDark" class="segbtn" aria-pressed="true">Тёмная</button>
+    <button type="button" id="themeLight" class="segbtn" aria-pressed="false">Светлая</button>
+  </div>
+  <button type="button" id="newRunBtn" class="primary">+ Новый запуск</button>
+</header>
+
+<div class="layout">
+  <aside class="side">
+    <nav class="nav" aria-label="Разделы">
+      <button type="button" class="navbtn active" data-tab="new" id="navNew"><span class="ico">▶</span> Новый запуск</button>
+      <button type="button" class="navbtn" data-tab="overview" id="navOv"><span class="ico">▦</span> Обзор и результаты</button>
+      <button type="button" class="navbtn" data-tab="diff" id="navDiff"><span class="ico">⇄</span> Сравнение запусков (Diff)</button>
+    </nav>
+    <div class="sidehead"><h2>История запусков <span id="historyCount" class="muted"></span></h2><button id="refreshRuns" type="button" class="ghost small">Обновить</button></div>
+    <ul id="runList" class="runlist"></ul>
+  </aside>
+
+  <main>
+    <!-- ===== Новый запуск ===== -->
+    <section class="tab" id="tab-new">
+      <form id="runForm" autocomplete="off" class="stack">
+        <div class="card">
+          <h2>Цели аудита</h2>
+          <div class="cols2">
+            <div>
+              <label for="urls">Список URL (по одному в строке, http/https)</label>
+              <textarea id="urls" rows="9" placeholder="https://service.example.test/&#10;http://10.0.0.5:8080/app"></textarea>
+              <div class="row">
+                <label class="inline">Формат поля:
+                  <select id="format"><option value="txt">txt</option><option value="csv">csv</option></select>
+                </label>
+                <span class="hint">CSV: колонка <code>url</code> + необязательные <code>ports</code>, <code>http_port</code>, <code>https_port</code>, <code>extra_port</code>.</span>
+              </div>
+            </div>
+            <div>
+              <label for="fileInput">Или загрузите файл целей</label>
+              <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Выбрать или перетащить файл .txt/.csv">
+                <div class="dz-ico" aria-hidden="true">⇪</div>
+                <div class="dz-title">Перетащите файл <b>.txt</b> или <b>.csv</b> сюда</div>
+                <div class="dz-sub">или нажмите, чтобы выбрать · до 2 МиБ</div>
+                <input type="file" id="fileInput" accept=".txt,.csv,text/plain,text/csv" class="visually-hidden" tabindex="-1">
+              </div>
+              <div id="fileChip" class="filechip hidden">
+                <span class="fname" id="fileName"></span><span class="fsize muted" id="fileSize"></span>
+                <button type="button" id="fileClear" class="ghost small" aria-label="Убрать файл">✕ Очистить</button>
+              </div>
+              <p class="hint">Если заданы и поле, и файл — цели объединяются (дубликаты удаляются).</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="cardhead"><h2>Модули проверок</h2>
+            <div class="row"><button type="button" id="modAll" class="ghost small">Выбрать все</button><button type="button" id="modBasic" class="ghost small">Только базовые</button></div>
+          </div>
+          <div id="modGrid" class="modgrid"></div>
+        </div>
+
+        <div class="card">
+          <h2>Скорость и параметры</h2>
+          <div class="grid3">
+            <div>
+              <label for="rps">Скорость: <output id="rpsOut" class="mono">2.00</output> req/s на хост</label>
+              <input type="range" id="rps" min="0.25" max="2" step="0.25" value="2">
+              <div class="row presets"><span class="hint">Быстрые пресеты:</span>
+                <button type="button" class="ghost small preset" data-rps="0.5">0.5</button>
+                <button type="button" class="ghost small preset" data-rps="1">1.0</button>
+                <button type="button" class="ghost small preset" data-rps="2">2.0</button>
+              </div>
+              <p class="hint">Жёсткий потолок 2 req/s — сервер отвергает большее значение.</p>
+            </div>
+            <div>
+              <label for="ports">Порты (-ports)</label>
+              <input type="text" id="ports" autocomplete="off" spellcheck="false" placeholder="пусто = порты из CSV или 80,443">
+              <p id="portsWarn" class="hint warn hidden">Фильтр портов задан: он ограничит персональные порты из CSV (<code>http_port</code>, <code>https_port</code>, <code>extra_port</code>) — в сканирование попадут только порты из этого списка. Оставьте поле пустым, чтобы использовать порты из файла.</p>
+              <label for="moduleTimeout">Таймаут модуля, с</label>
+              <input type="number" id="moduleTimeout" min="1" max="600" value="30">
+            </div>
+            <div>
+              <span class="lbl">Сопоставление с CVE</span>
+              <label class="switch"><input type="checkbox" id="cve" checked><span class="slider"></span><span class="swtxt">CVE: офлайн-каталог</span></label>
+              <label class="switch"><input type="checkbox" id="cveOnline"><span class="slider"></span><span class="swtxt">Онлайн NVD + OSV <small class="muted">(наружу уходит только продукт и версия)</small></span></label>
+              <p class="hint">Доверенный CA: <b id="caFile">—</b></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card actions">
+          <button type="submit" id="startBtn" class="cta">Запустить аудит</button>
+          <button type="button" id="cancelBtn" class="danger" disabled>Отменить</button>
+          <span id="formMsg" class="msg" role="status"></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- ===== Обзор и результаты ===== -->
+    <section class="tab hidden" id="tab-overview">
+      <div id="ovEmpty" class="card empty hidden">
+        <div class="empty-ico" aria-hidden="true">◈</div>
+        <h2>Запусков пока нет</h2>
+        <p class="muted">Консоль выполняет пассивный аудит веб-сервисов и показывает результаты здесь.</p>
+        <ol class="steps">
+          <li><b>Укажите цели.</b> URL вручную или файл .txt/.csv.</li>
+          <li><b>Выберите модули и скорость.</b> Не более 2 запросов в секунду на хост.</li>
+          <li><b>Запустите и изучите результат.</b> Находки с Evidence, CVSS и рекомендациями; отчёты HTML/MD/JSON.</li>
+        </ol>
+        <div class="guards">
+          <h3>Действующие ограничения безопасности</h3>
+          <ul>
+            <li>Только пассивные GET/HEAD и короткие TLS/TCP-рукопожатия: без брутфорса, эксплуатации и нагрузки</li>
+            <li>Потолок 2 req/s на хост; сканируются только http/https и разрешённые порты цели</li>
+            <li>Значения секретов (.env, appsettings, web.config, трассировки) не попадают в отчёт</li>
+            <li>В онлайн-CVE уходит только пара «продукт, версия» — никаких адресов целей</li>
+            <li>Интерфейс доступен только с этого компьютера (loopback), если явно не разрешено иное</li>
+          </ul>
+        </div>
+        <button type="button" id="goFirst" class="cta">Перейти к первому запуску</button>
+      </div>
+
+      <div id="ovRun" class="stack hidden">
+        <div class="card">
+          <div class="runhead">
+            <div class="runtitle"><h2>Запуск <span id="runId" class="mono"></span></h2><span id="runStatus" class="pill"></span></div>
+            <div class="row">
+              <button type="button" id="retryBtn" class="ghost">↻ Повторить запуск</button>
+              <button type="button" id="cancelRunBtn" class="danger small hidden">Отменить запуск</button>
+            </div>
+          </div>
+          <p id="runMeta" class="hint"></p>
+          <div class="exportbar"><span class="lbl">Сводный отчёт:</span><span id="exportBox" class="links"></span></div>
+          <div class="progress" aria-hidden="true"><div id="bar" class="bar"></div></div>
+          <p id="progressText" class="hint" role="status"></p>
+        </div>
+
+        <div id="kpis" class="kpis"></div>
+
+        <div class="card">
+          <h2>Распределение находок по критичности</h2>
+          <div id="chartBox" class="chartbox"></div>
+        </div>
+
+        <div class="card">
+          <h2>Цели</h2>
+          <div class="tablewrap">
+            <table id="targetsTable">
+              <thead><tr><th>URL</th><th>Статус</th><th>Модули</th><th>Находки</th><th>Службы</th><th>Время</th><th>Отчёты</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card hidden" id="fvCard">
+          <div class="cardhead"><h2>Находки цели</h2>
+            <select id="fvSelect" aria-label="Цель"></select></div>
+          <div class="filters">
+            <input type="search" id="fSearch" placeholder="Поиск: заголовок, CVE, Evidence, рекомендация…" aria-label="Поиск по находкам">
+            <select id="fSev" aria-label="Критичность"><option value="">Критичность: все</option></select>
+            <select id="fStatus" aria-label="Статус"><option value="">Статус: все</option><option value="confirmed">confirmed</option><option value="potential">potential</option><option value="info">info</option></select>
+            <select id="fModule" aria-label="Модуль"><option value="">Модуль: все</option></select>
+            <span id="fCount" class="hint"></span>
+          </div>
+          <div id="findings"></div>
+          <details class="limits"><summary>Ограничения проверки цели</summary><ul id="targetLimits"></ul></details>
+        </div>
+
+        <div class="card">
+          <details id="loadErrs" class="hidden"><summary>Пропущенные строки при загрузке целей</summary><ul></ul></details>
+          <details><summary>Журнал событий запуска</summary><pre id="events" class="events"></pre></details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===== Diff ===== -->
+    <section class="tab hidden" id="tab-diff">
+      <div class="card">
+        <h2>Сравнение запусков</h2>
+        <p class="hint">Сравниваются уже сохранённые отчёты — новые запросы к целям не выполняются.</p>
+        <div class="grid3 diffsel">
+          <div><label for="dBase">Базовый запуск (было)</label><select id="dBase"></select></div>
+          <div><label for="dHead">Новый запуск (стало)</label><select id="dHead"></select></div>
+          <div class="row alignend"><button type="button" id="dRun" class="primary">Сравнить</button><button type="button" id="dLast" class="ghost">Сравнить два последних</button></div>
+        </div>
+        <p id="dMsg" class="msg" role="status"></p>
+      </div>
+      <div id="dResult" class="stack hidden">
+        <div id="dKpis" class="kpis"></div>
+        <div class="card"><h2>Дельта по критичности (стало − было)</h2><div id="dDelta" class="deltas"></div></div>
+        <div class="card">
+          <div class="cardhead"><h2>Изменения по целям</h2>
+            <div class="row" id="dFilters" role="group" aria-label="Фильтр изменений">
+              <button type="button" class="chipbtn dfilt active" data-f="all">Все</button>
+              <button type="button" class="chipbtn dfilt" data-f="new">Новые</button>
+              <button type="button" class="chipbtn dfilt" data-f="resolved">Исправленные</button>
+              <button type="button" class="chipbtn dfilt" data-f="unchanged">Без изменений</button>
+            </div>
+          </div>
+          <ul id="dWarn" class="warnlist"></ul>
+          <div id="dList"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

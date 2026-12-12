@@ -37,7 +37,8 @@ var hstsMaxAgeRe = regexp.MustCompile("(?i)max-age\\s*=\\s*\"?(\\d+)")
 func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (res model.CheckResult) {
 	start := time.Now()
 	res = model.CheckResult{Module: httpSecurityName, Status: model.CheckOK, Findings: []model.Finding{}, Services: []model.ServiceInfo{}}
-	defer func() { res.DurationMs = time.Since(start).Milliseconds() }()
+	bo := &backoffTracker{}
+	defer func() { bo.apply(&res); res.DurationMs = time.Since(start).Milliseconds() }()
 
 	var blockedRedirect string
 	var redirectLimit bool
@@ -45,7 +46,7 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		tr := &http.Transport{
 			Proxy: nil, DisableKeepAlives: true,
 			TLSHandshakeTimeout: cfg.Timeout, ResponseHeaderTimeout: cfg.Timeout,
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только чтение заголовков после отказа проверки сертификата
+			TLSClientConfig: &tls.Config{RootCAs: cfg.RootCAs, InsecureSkipVerify: insecure, MinVersion: tls.VersionTLS10}, // #nosec G402 — только чтение заголовков после отказа проверки сертификата
 		}
 		return &http.Client{
 			Transport: tr, Timeout: cfg.Timeout,
@@ -78,7 +79,9 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		for k, v := range hdr {
 			req.Header.Set(k, v)
 		}
-		return client.Do(req)
+		resp, err := client.Do(req)
+		bo.note429(cfg, resp)
+		return resp, err
 	}
 
 	insecure := false

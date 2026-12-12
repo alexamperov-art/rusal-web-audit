@@ -130,7 +130,8 @@ type Target struct {
 	Scheme        string `json:"scheme"`
 	Host          string `json:"host"` // без порта и без скобок IPv6
 	TargetPort    int    `json:"target_port"`
-	AllowedPorts  []int  `json:"allowed_ports"` // порты, разрешённые для сетевых проверок
+	AllowedPorts  []int  `json:"allowed_ports"`        // порты, разрешённые для сетевых проверок
+	HTTPSPort     int    `json:"https_port,omitempty"` // HTTPS-порт из колонки https_port в CSV (0 — не задан); проверяется только если входит в AllowedPorts
 }
 
 var slugBad = regexp.MustCompile("[^a-z0-9.-]+")
@@ -163,6 +164,25 @@ type ServiceInfo struct {
 	State    string `json:"state"` // open | closed | filtered | unknown
 }
 
+// ComponentInfo — компонент ПО, пассивно определённый по уже полученному ответу цели
+// (дополнительные HTTP-заголовки, HTML главной страницы, подпись стандартной страницы ошибки).
+// Компоненты читает стадия cve_lookup; новых запросов для их определения не выполняется.
+type ComponentInfo struct {
+	Port    int    `json:"port"`
+	Product string `json:"product"` // человекочитаемое имя (jQuery, WordPress, Jenkins, nginx …)
+	Version string `json:"version"` // версия ровно в том виде, в каком она указана в источнике
+	Kind    string `json:"kind"`    // header | html-meta | html-asset | error-page
+	Basis   string `json:"basis"`   // откуда взято, например «HTML <script src>: jquery-3.4.1.min.js»
+}
+
+// Виды источников ComponentInfo.
+const (
+	ComponentFromHeader    = "header"
+	ComponentFromHTMLMeta  = "html-meta"
+	ComponentFromHTMLAsset = "html-asset"
+	ComponentFromErrorPage = "error-page"
+)
+
 // Статусы выполнения модуля проверки.
 const (
 	CheckOK      = "ok"
@@ -173,13 +193,14 @@ const (
 
 // CheckResult — результат работы одного модуля.
 type CheckResult struct {
-	Module     string        `json:"module"`
-	Status     string        `json:"status"` // ok | partial | error | skipped
-	Findings   []Finding     `json:"findings"`
-	Services   []ServiceInfo `json:"services"`
-	Limitation string        `json:"limitation,omitempty"`
-	Error      string        `json:"error,omitempty"`
-	DurationMs int64         `json:"duration_ms"`
+	Module     string          `json:"module"`
+	Status     string          `json:"status"` // ok | partial | error | skipped
+	Findings   []Finding       `json:"findings"`
+	Services   []ServiceInfo   `json:"services"`
+	Components []ComponentInfo `json:"components,omitempty"`
+	Limitation string          `json:"limitation,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	DurationMs int64           `json:"duration_ms"`
 }
 
 // Статусы цели в итоговом отчёте.
@@ -199,6 +220,7 @@ type TargetReport struct {
 	ChecksExecuted []string         `json:"checks_executed"`
 	CheckResults   []CheckResult    `json:"check_results"`
 	Services       []ServiceInfo    `json:"services"`
+	Components     []ComponentInfo  `json:"components,omitempty"`
 	Findings       []Finding        `json:"findings"`
 	Limitations    []string         `json:"limitations"`
 	SummaryCounts  map[Severity]int `json:"summary_counts"`

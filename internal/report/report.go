@@ -269,6 +269,13 @@ func TargetMarkdown(tr model.TargetReport) string {
 		}
 		b.WriteString("\n")
 	}
+	if len(tr.Components) > 0 {
+		b.WriteString("## Компоненты ПО (пассивно, по уже полученным ответам)\n\n| Порт | Компонент | Версия | Источник | Основание |\n|---|---|---|---|---|\n")
+		for _, c := range tr.Components {
+			fmt.Fprintf(&b, "| %d | %s | %s | %s | %s |\n", c.Port, cell(c.Product), cell(c.Version), cell(c.Kind), cell(c.Basis))
+		}
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "## Находки (%d)\n\n", len(tr.Findings))
 	if len(tr.Findings) == 0 {
 		b.WriteString("Находок нет.\n\n")

@@ -2,6 +2,7 @@ package cve
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -40,7 +41,8 @@ func TestCollectFromServicesAndFindings(t *testing.T) {
 		{Component: "AspNet", Version: "4.0.30319", Module: "http_baseline", Port: 80},
 		{Component: "Server", Version: "", Module: "http_baseline"},
 	}
-	cands, unknown := Collect(rep)
+	col := Collect(rep)
+	cands, unknown := col.Cands, col.Unknown
 	got := map[string]string{}
 	for _, c := range cands {
 		got[c.Product] = c.Version
@@ -64,12 +66,23 @@ func TestCollectMultiHeaderAndDedup(t *testing.T) {
 		svc(8443, "https", "Apache-Coyote/1.1", ""),
 		svc(8081, "http", "Microsoft-IIS/10.0", ""),
 	)
-	cands, _ := Collect(rep)
+	cands := Collect(rep).Cands
 	count := map[string]int{}
+	perPort := map[string]int{}
 	for _, c := range cands {
 		count[c.Product+"="+c.Version]++
+		perPort[fmt.Sprintf("%s=%s@%d", c.Product, c.Version, c.Port)]++
 	}
-	for _, k := range []string{"werkzeug=2.0.3", "python=3.9.2", "apache_http_server=2.4.41", "iis=10.0"} {
+	for k, n := range perPort {
+		if n != 1 {
+			t.Errorf("%s дублируется на одном порту: %d", k, n)
+		}
+	}
+	// шаг 6.2: одинаковая версия на разных портах — отдельные кандидаты (80 и 8080)
+	if count["werkzeug=2.0.3"] != 2 || count["python=3.9.2"] != 2 {
+		t.Errorf("werkzeug/python должны быть на портах 80 и 8080: %v", count)
+	}
+	for _, k := range []string{"apache_http_server=2.4.41", "iis=10.0"} {
 		if count[k] != 1 {
 			t.Errorf("%s встречается %d раз (все: %v)", k, count[k], count)
 		}
@@ -108,7 +121,7 @@ func TestAnalyzeNginx1180(t *testing.T) {
 		if f.CVSSv31 == nil || f.Severity != SeverityFromCVSS(*f.CVSSv31) {
 			t.Errorf("%s: severity %s не соответствует CVSS", f.CVE[0], f.Severity)
 		}
-		if f.Component != "nginx" || f.Version != "1.18.0" || f.Port != 80 {
+		if f.Component != "nginx 1.18.0 (порт 80)" || f.Version != "1.18.0" || f.Port != 80 {
 			t.Errorf("%s: component/version/port: %q %q %d", f.CVE[0], f.Component, f.Version, f.Port)
 		}
 		for _, must := range []string{"nginx/1.18.0", "Затронутый диапазон", "https://nvd.nist.gov/vuln/detail/" + f.CVE[0]} {
@@ -179,6 +192,8 @@ func TestAnalyzeOpenSSH(t *testing.T) {
 	}
 }
 
+// Шаг 6.2: дедупликация по (CVE, product, version, port) — находка с порта 80 из services и из http_baseline
+// схлопывается, а порт 8080 даёт отдельную находку со своим Port.
 func TestAnalyzeDedupByCVEProductVersion(t *testing.T) {
 	rep := repWith(
 		svc(80, "http", "nginx/1.18.0", ""),
@@ -188,10 +203,17 @@ func TestAnalyzeDedupByCVEProductVersion(t *testing.T) {
 	res := Analyze(context.Background(), rep, Options{Enabled: true})
 	seen := map[string]bool{}
 	for _, f := range res.Findings {
-		if seen[f.CVE[0]] {
-			t.Errorf("дубль %s", f.CVE[0])
+		k := f.CVE[0]
+		if seen[k] {
+			t.Errorf("дубль %s (порт %d)", k, f.Port)
 		}
-		seen[f.CVE[0]] = true
+		seen[k] = true
+		if f.Port != 80 || !strings.Contains(f.Component, "порты 80, 8080") {
+			t.Errorf("%s: ожидалась одна находка с портами 80, 8080 и основным портом 80: %q port=%d", k, f.Component, f.Port)
+		}
+	}
+	if !seen["CVE-2021-23017"] {
+		t.Errorf("нет CVE-2021-23017: %v", seen)
 	}
 	// разные версии одного продукта — разные находки
 	rep = repWith(svc(80, "http", "nginx/1.18.0", ""), svc(8080, "http", "nginx/1.14.0", ""))
@@ -229,7 +251,8 @@ func TestAnalyzeNoCVSSWithoutCVE(t *testing.T) {
 
 func TestCollectUsesAllProductsFromBasis(t *testing.T) {
 	rep := repWith(svc(80, "http", "Werkzeug/2.0.3", "HTTP-заголовок Server: Werkzeug/2.0.3 Python/3.9.2"))
-	cands, unknown := Collect(rep)
+	col := Collect(rep)
+	cands, unknown := col.Cands, col.Unknown
 	got := map[string]string{}
 	for _, c := range cands {
 		got[c.Product] = c.Version

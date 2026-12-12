@@ -1,0 +1,166 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"><style>
+@page{size:A4;margin:8mm 11mm}
+*{box-sizing:border-box}
+body{font-family:"DejaVu Sans",Arial,sans-serif;color:#1E293B;font-size:10px;margin:0;line-height:1.35}
+h1{font-size:21px;margin:0 0 2px;color:#0F172A}
+h2{font-size:14px;margin:8px 0 4px;color:#0F172A;border-bottom:2px solid #0EA5E9;padding-bottom:2px}
+.sub{color:#64748B;font-size:10.5px;margin-bottom:6px}
+.page{page-break-after:auto}
+.page:last-child{page-break-after:auto}
+.kpis{display:flex;gap:8px;margin:6px 0}
+.kpi{flex:1;background:#F1F5F9;border:1px solid #CBD5E1;border-radius:8px;padding:6px 9px}
+.kpi b{display:block;font-size:17px;color:#0284C7}
+.kpi span{font-size:9.5px;color:#475569}
+.grid2{display:flex;gap:10px}.grid2>div{flex:1}
+.card{border:1px solid #CBD5E1;border-radius:8px;padding:7px 10px;background:#fff;margin-bottom:6px}
+.card h3{margin:0 0 3px;font-size:11.5px}
+.why{border-left:4px solid #F59E0B;background:#FFFBEB}
+.ok{color:#059669;font-weight:bold}
+thead{display:table-header-group}
+table{border-collapse:collapse;width:100%;font-size:9.3px;margin:3px 0}
+th,td{border:1px solid #CBD5E1;padding:3px 5px;text-align:left;vertical-align:top}
+th{background:#E2E8F0}
+tr{break-inside:avoid}
+code{font-family:"DejaVu Sans Mono",monospace;font-size:9px;background:#F1F5F9;padding:0 3px;border-radius:3px}
+pre{font-family:"DejaVu Sans Mono",monospace;font-size:8.6px;background:#0F172A;color:#E2E8F0;padding:7px;border-radius:6px;white-space:pre-wrap;margin:3px 0}
+ul{margin:2px 0 2px 16px;padding:0}li{margin:1px 0}
+.flow{display:flex;align-items:stretch;gap:4px;margin:5px 0}
+.step{flex:1;border:1.5px solid #0284C7;border-radius:8px;padding:5px;background:#F0F9FF;text-align:center;font-size:9px}
+.step b{display:block;font-size:10px;color:#0F172A}
+.arr{align-self:center;font-size:15px;color:#0284C7}
+.tag{display:inline-block;border-radius:10px;padding:0 7px;font-size:8.5px;color:#fff;font-weight:bold}
+.g{background:#10B981}.b{background:#0284C7}
+.note{font-size:9px;color:#64748B}
+h3{font-size:11.5px;margin:6px 0 2px}
+</style></head><body>
+
+<div class="page">
+<h1>Шаг 2: модуль TCP-портов и баннеров <code>tcp_banner</code></h1>
+<div class="sub">Кейс «РУСАЛ-веб-аудит» · раздел 3.2 «Проверка TCP-портов и определение служб» · 12.12.2026 (UTC+7) · проект <code>/workspace/rusal-web-audit</code></div>
+
+<div class="kpis">
+<div class="kpi"><b>40 / 40</b><span>тестов PASS (было 26, +14 новых)</span></div>
+<div class="kpi"><b>race: ok</b><span><code>go test -race</code> — гонок нет</span></div>
+<div class="kpi"><b>BUILD_OK</b><span><code>bin/audit</code>, 0 зависимостей</span></div>
+<div class="kpi"><b>2 модуля</b><span>http_baseline + tcp_banner</span></div>
+</div>
+
+<h2>Что сделано</h2>
+<ul>
+<li>Новый модуль <code>tcp_banner</code>: TCP connect, снятие баннеров, определение служб и версий — зарегистрирован в реестре рядом с <code>http_baseline</code>.</li>
+<li>Сканируются <b>только</b> порты из <code>AllowedPorts</code> (фильтр <code>-ports</code>; по умолчанию — только порт из URL). Порт цели всегда в scope.</li>
+<li>Каждый открытый порт попадает в таблицу «Обнаруженные службы»: порт, протокол, служба, версия, <b>основание определения</b>, состояние.</li>
+<li>Опциональное обогащение <code>nmap -sV</code> за флагом <code>-nmap</code> (выключено по умолчанию); без nmap в PATH — понятное ограничение, результаты своего сканера сохраняются.</li>
+<li>Службы разных модулей на одном порту объединяются, версия <code>unknown</code> выводится как «неизвестна».</li>
+<li>Обновлены <code>README.md</code>, <code>docs/HANDOFF.md</code>, <code>docs/PROGRESS.md</code>; пример вывода — <code>examples/sample-report-tcp/</code>.</li>
+</ul>
+
+<h2>Как работает модуль (поток по одному порту)</h2>
+<div class="flow">
+<div class="step"><b>1. Scope</b>порт ∈ AllowedPorts?<br>иначе не трогаем</div><div class="arr">→</div>
+<div class="step"><b>2. Rate limit</b><code>Limiter.Wait</code> перед каждым подключением</div><div class="arr">→</div>
+<div class="step"><b>3. TCP connect</b>таймаут min(timeout, 3 c); до 4 портов параллельно</div><div class="arr">→</div>
+<div class="step"><b>4. Баннер</b>пассивно ~700 мс: SSH, FTP, SMTP, POP3, IMAP, MySQL, Telnet</div><div class="arr">→</div>
+<div class="step"><b>5. Зонды</b>если пусто: TLS handshake → <code>HEAD /</code> (HTTP/HTTPS, заголовок Server)</div><div class="arr">→</div>
+<div class="step"><b>6. Итог</b>Service, Version, Basis → Services; обоснованные находки</div>
+</div>
+
+<h2>Зачем и почему именно так</h2>
+<div class="grid2">
+<div class="card why"><h3>Требование кейса 3.2</h3>«Отчёт должен содержать обнаруженные порты, службы, версии и основания их определения. При недостатке сведений указывайте, что версия неизвестна. <b>Наличие открытого порта само по себе не означает наличие уязвимости</b>». Поэтому у каждой службы есть поле Basis, неизвестная версия = <code>unknown</code>, а открытый порт не превращается в находку.</div>
+<div class="card why"><h3>Красная линия: строгий scope</h3>Если диапазон портов не разрешён, сетевые проверки ограничиваются портом из URL; сканировать весь общий хост нельзя. Модуль никогда не выходит за <code>AllowedPorts</code> — проверено тестом (порт вне списка не получил ни одного подключения), а вывод nmap дополнительно фильтруется по AllowedPorts.</div>
+</div>
+<div class="grid2">
+<div class="card why"><h3>Штраф Т2: −1 балл за ложную находку</h3>Версия никогда не угадывается по номеру порта. Ответ <code>220</code> без признаков FTP/SMTP → служба <code>unknown</code>. Находки создаются только при прямом свидетельстве: незашифрованные Telnet/FTP (medium, confirmed) и раскрытие точной версии не-HTTP службы в баннере (info). Раскрытие HTTP-версии <code>Server</code> уже фиксирует http_baseline — дублей нет.</div>
+<div class="card why"><h3>Т4: своя логика, nmap — только опция</h3>Определение служб реализовано собственным кодом; nmap лишь обогащает и не обязателен. Бережность: rate limit, короткие таймауты, только безопасные диагностические обращения (TLS handshake, HEAD), без эксплуатации и нагрузки.</div>
+</div>
+
+</div><div class="page"><h2>Что именно определяет модуль</h2>
+<table>
+<tr><th>Наблюдение</th><th>Служба</th><th>Версия</th><th>Основание (Basis)</th><th>Находка</th></tr>
+<tr><td><code>SSH-2.0-OpenSSH_8.9p1 Ubuntu-3</code></td><td>ssh</td><td>OpenSSH 8.9p1</td><td>TCP banner: …</td><td>info: раскрытие версии</td></tr>
+<tr><td><code>220 vsFTPd 3.0.5</code></td><td>ftp</td><td>vsFTPd 3.0.5</td><td>TCP banner: …</td><td>medium: незашифрованный FTP + info: версия</td></tr>
+<tr><td><code>220 mail.example ESMTP Postfix</code></td><td>smtp</td><td>unknown</td><td>TCP banner: …</td><td>нет (версии нет)</td></tr>
+<tr><td><code>220 Welcome</code> (непонятно FTP или SMTP)</td><td>unknown</td><td>unknown</td><td>TCP banner: …</td><td>нет — не угадываем</td></tr>
+<tr><td>ответ на <code>HEAD /</code>: <code>Server: nginx/1.22.1</code></td><td>http / https</td><td>nginx/1.22.1</td><td>HTTP HEAD Server header: …</td><td>нет (обрабатывает http_baseline)</td></tr>
+<tr><td>TLS handshake прошёл, HTTP нет</td><td>tls</td><td>unknown</td><td>TLS handshake: TLS 1.3, ALPN …</td><td>нет</td></tr>
+<tr><td>согласование Telnet (IAC)</td><td>telnet</td><td>unknown</td><td>TCP banner</td><td>medium: незашифрованный Telnet</td></tr>
+<tr><td>порт открыт, ничего не прислал</td><td>unknown</td><td>unknown («неизвестна»)</td><td>TCP connect: баннер не получен…</td><td>нет</td></tr>
+<tr><td>порт закрыт (connection refused)</td><td colspan="3">в службы не попадает, ошибкой не считается; учтён в ограничении «закрыто: N»</td><td>нет</td></tr>
+</table>
+</div>
+
+
+<h2>Результаты проверок</h2>
+<table>
+<tr><th>Проверка</th><th>Результат</th></tr>
+<tr><td><code>gofmt -l .</code> / <code>go vet ./...</code></td><td class="ok">чисто / без замечаний</td></tr>
+<tr><td><code>go test -v -count=1 ./...</code></td><td class="ok">EXIT=0, 40 PASS, все 8 пакетов ok</td></tr>
+<tr><td><code>go test -race -count=1 ./...</code></td><td class="ok">8/8 пакетов ok, гонок нет</td></tr>
+<tr><td><code>go build -o bin/audit ./cmd/audit</code></td><td class="ok">BUILD_OK; <code>-list-checks</code> → http_baseline, tcp_banner</td></tr>
+<tr><td>Smoke: <code>-url http://127.0.0.1:18081/ -ports 18021,18022,18081,18082,18099</code></td><td class="ok">статус ok, 6 находок; службы: 18021 ftp vsFTPd 3.0.5, 18022 ssh OpenSSH 8.9p1, 18081 http, 18099 unknown/«неизвестна»; закрытый 18082 не попал в службы</td></tr>
+<tr><td>Smoke: без <code>-ports</code></td><td class="ok">проверена только служба порта цели (18081) — строгий scope</td></tr>
+<tr><td>Smoke: <code>-targets … -ports 18021,18022 -nmap</code></td><td class="ok">nmap не установлен → ограничение «-nmap включён, но nmap не найден в PATH; использованы результаты собственного TCP-сканера»; сводка summary.* создана</td></tr>
+</table>
+<pre>| Порт  | Протокол | Служба  | Версия        | Основание                                                    |
+| 18021 | tcp      | ftp     | vsFTPd 3.0.5  | TCP banner: 220 vsFTPd 3.0.5                                 |
+| 18022 | tcp      | ssh     | OpenSSH 8.9p1 | TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3                   |
+| 18081 | tcp      | http    | BaseHTTP/0.6  | HTTP-заголовок Server; HTTP HEAD Server header: BaseHTTP/0.6 … |
+| 18099 | tcp      | unknown | неизвестна    | TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды… |</pre>
+<div class="note">Фрагмент реального отчёта smoke-теста (локальные моки). Пример целиком: <code>examples/sample-report-tcp/</code>.</div>
+
+<h3>14 новых тестов модуля</h3>
+<table>
+<tr><th>Тест</th><th>Что проверяет</th><th></th></tr>
+<tr><td>TestTCPBannerSSH</td><td>SSH-баннер → ssh / OpenSSH 8.9p1, одна info-находка без CVSS</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerFTPInsecure</td><td>FTP-баннер → ftp / vsFTPd 3.0.5, находка «незашифрованный FTP» medium</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerSMTPNoVersion</td><td>SMTP без версии → unknown, без находок</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerHTTPProbe / HTTPSProbe</td><td>молчащий HTTP(S)-порт определяется через HEAD, версия из Server</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerSilentPort</td><td>молчащий порт → unknown, ложных находок нет</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerClosedPort</td><td>закрытый порт не в службах и не ошибка</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerStrictAllowedPorts</td><td>порт вне AllowedPorts не получает подключений</td><td class="ok">PASS</td></tr>
+<tr><td>TestTCPBannerEmptyAllowed / ParallelManyPorts</td><td>пустой список → skipped; 6 портов параллельно, сортировка</td><td class="ok">PASS</td></tr>
+<tr><td>TestParseBanner</td><td>разбор SSH/FTP/SMTP/POP3/IMAP/Telnet/MySQL</td><td class="ok">PASS</td></tr>
+<tr><td>TestParseNmapXML / TestNmapEnrichment</td><td>разбор XML nmap; нет nmap → ограничение; обогащение; защита scope; без -nmap nmap не вызывается</td><td class="ok">PASS</td></tr>
+<tr><td>TestDefaultRegistryHasTCPBanner</td><td>модуль зарегистрирован</td><td class="ok">PASS</td></tr>
+</table>
+
+<h2>Файлы</h2>
+<table>
+<tr><th>Файл</th><th>Статус</th><th>Содержание</th></tr>
+<tr><td><code>internal/checks/tcp_banner.go</code></td><td><span class="tag g">новый</span></td><td>модуль: scope, rate limit, TCP connect, баннер, TLS/HTTP-зонды</td></tr>
+<tr><td><code>internal/checks/tcp_banner_parse.go</code></td><td><span class="tag g">новый</span></td><td>разбор баннеров, обоснованные находки</td></tr>
+<tr><td><code>internal/checks/nmap.go</code></td><td><span class="tag g">новый</span></td><td>опциональный nmap -sV, разбор XML, обогащение</td></tr>
+<tr><td><code>internal/checks/tcp_banner_test.go</code></td><td><span class="tag g">новый</span></td><td>14 тестов на локальных TCP-моках</td></tr>
+<tr><td><code>internal/checks/check.go</code></td><td><span class="tag b">обновлён</span></td><td><code>Config.UseNmap</code>, регистрация tcp_banner</td></tr>
+<tr><td><code>internal/orchestrator/orchestrator.go</code>, <code>orchestrator_test.go</code></td><td><span class="tag b">обновлён</span></td><td>передача UseNmap, объединение служб по порту, сортировка; интеграционный тест</td></tr>
+<tr><td><code>internal/report/report.go</code>, шаблоны HTML</td><td><span class="tag b">обновлён</span></td><td>«неизвестна» вместо unknown/пусто</td></tr>
+<tr><td><code>cmd/audit/main.go</code></td><td><span class="tag b">обновлён</span></td><td>флаг <code>-nmap</code></td></tr>
+<tr><td><code>README.md</code>, <code>docs/HANDOFF.md</code>, <code>docs/PROGRESS.md</code></td><td><span class="tag b">обновлён</span></td><td>описание модуля, флаг, журнал «Шаг 2»</td></tr>
+<tr><td><code>examples/sample-report-tcp/</code></td><td><span class="tag g">новый</span></td><td>пример отчёта с tcp_banner</td></tr>
+</table>
+</div>
+
+<div class="page">
+<h2>Принятые решения и ограничения</h2>
+<ul>
+<li>Если порт цели закрыт, tcp_banner завершается <code>ok</code> (проверка выполнена), поэтому недоступная по HTTP цель получает статус <code>partial</code>, а не <code>failed</code>; причина остаётся в ограничениях.</li>
+<li>Таймаут nmap: max(60 c, 6×timeout). Nmap на машине разработки не установлен — реальный запуск nmap не проверялся, проверены разбор XML и логика обогащения на фикстуре.</li>
+<li>Молчащие не-HTTP/TLS службы остаются <code>unknown</code> — это честный результат. UDP не проверяется.</li>
+</ul>
+
+<h2 style="break-before:page">Дальнейшие шаги (по приоритету)</h2>
+<table>
+<tr><th>#</th><th>Шаг</th><th>Зачем</th><th>Куда писать</th></tr>
+<tr><td>1</td><td>Модуль TLS: версии TLS 1.0–1.3, слабые шифры, сертификат (срок, CN/SAN, самоподписанный), редирект HTTP→HTTPS</td><td>Т1, раздел 3.3</td><td><code>internal/checks/tls.go</code></td></tr>
+<tr><td>2</td><td>Cookies (Secure/HttpOnly/SameSite), CORS, методы OPTIONS, Referrer-Policy/CSP</td><td>Т1</td><td><code>internal/checks/cookies_cors.go</code></td></tr>
+<tr><td>3</td><td>Аутентификация: WWW-Authenticate (NTLM/Negotiate/Basic), Basic по HTTP</td><td>Т1, раздел 3.4</td><td><code>internal/checks/auth.go</code></td></tr>
+<tr><td>4</td><td>Безопасные служебные пути с защитой от soft-404 у React SPA</td><td>Т1 + Т2</td><td><code>internal/checks/paths.go</code></td></tr>
+<tr><td>5</td><td>Fingerprint версий + сопоставление с CVE/CVSS v3.1 (локальная база; наружу только продукт+версия). Источник версий — в т.ч. <code>Services</code> из tcp_banner</td><td>Т1, Т2, Т3, раздел 3.5</td><td><code>internal/fingerprint/</code>, <code>internal/checks/cve.go</code></td></tr>
+<tr><td>6</td><td>Встроенный Web UI через <code>go:embed</code> (ввод URL/файла, -ports, статус, отчёты)</td><td>П2: +5 баллов за веб-интерфейс</td><td><code>internal/web/</code>, флаг <code>-serve</code></td></tr>
+<tr><td>7</td><td>Прогон по 10 стендам, ручная вычитка находок, чистка ложных срабатываний</td><td>Т1, Т2</td><td>—</td></tr>
+<tr><td>8</td><td>README по разделу 6.2, docs, видео ≤ 3 мин, презентация</td><td>Т4, П3</td><td><code>README.md</code>, <code>docs/</code></td></tr>
+</table>
+<div class="note">Стоп-код: 13.12.2026, 11:00 (UTC+7). Передача контекста другой нейросети: <code>docs/HANDOFF.md</code>; журнал: <code>docs/PROGRESS.md</code>.</div>
+</div>
+</body></html>

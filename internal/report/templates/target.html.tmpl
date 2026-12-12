@@ -26,6 +26,12 @@
 {{range .Services}}<tr><td>{{.Port}}</td><td>{{.Protocol}}</td><td>{{.Service}}</td><td>{{ver .Version}}</td><td>{{.Basis}}</td><td>{{.State}}</td></tr>{{end}}
 </table>
 {{else}}<div class="card muted">Службы не обнаружены.</div>{{end}}
+{{if .Components}}
+<h2>Компоненты ПО (пассивно)</h2>
+<table><tr><th>Порт</th><th>Компонент</th><th>Версия</th><th>Источник</th><th>Основание</th></tr>
+{{range .Components}}<tr><td>{{.Port}}</td><td>{{.Product}}</td><td>{{.Version}}</td><td>{{.Kind}}</td><td>{{.Basis}}</td></tr>{{end}}
+</table>
+{{end}}
 
 <h2>Находки ({{len .Findings}})</h2>
 {{range .Findings}}

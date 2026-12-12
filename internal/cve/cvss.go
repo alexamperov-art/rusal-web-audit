@@ -31,6 +31,16 @@ func roundUp1(x float64) float64 {
 	return float64(i/10000+1) / 10.0
 }
 
+// cvss31Metrics — допустимые метрики и значения CVSS v3.1 (FIRST, раздел 6): базовые обязательны,
+// временные/контекстные допускаются, но на базовую оценку не влияют. Значения в формате ",A,B,".
+var cvss31Metrics = map[string]string{
+	"AV": ",N,A,L,P,", "AC": ",L,H,", "PR": ",N,L,H,", "UI": ",N,R,", "S": ",U,C,", "C": ",H,L,N,", "I": ",H,L,N,", "A": ",H,L,N,",
+	"E": ",X,H,F,P,U,", "RL": ",X,U,W,T,O,", "RC": ",X,C,R,U,",
+	"CR": ",X,H,M,L,", "IR": ",X,H,M,L,", "AR": ",X,H,M,L,",
+	"MAV": ",X,N,A,L,P,", "MAC": ",X,L,H,", "MPR": ",X,N,L,H,", "MUI": ",X,N,R,", "MS": ",X,U,C,",
+	"MC": ",X,H,L,N,", "MI": ",X,H,L,N,", "MA": ",X,H,L,N,",
+}
+
 // BaseScore вычисляет базовую оценку CVSS v3.1 по вектору (спецификация FIRST CVSS v3.1, раздел 7.1).
 // Используется для проверки встроенного каталога и для разбора векторов из OSV.
 func BaseScore(vector string) (float64, error) {
@@ -41,10 +51,25 @@ func BaseScore(vector string) (float64, error) {
 	m := map[string]string{}
 	for _, p := range parts[1:] {
 		k, v, ok := strings.Cut(p, ":")
-		if !ok {
+		if !ok || k == "" || v == "" {
 			return 0, fmt.Errorf("неверная метрика %q", p)
 		}
+		allowed, known := cvss31Metrics[k]
+		if !known {
+			return 0, fmt.Errorf("неизвестная метрика %q в векторе CVSS v3.1", k)
+		}
+		if !strings.Contains(allowed, ","+v+",") {
+			return 0, fmt.Errorf("недопустимое значение %s:%s в векторе CVSS v3.1", k, v)
+		}
+		if _, dup := m[k]; dup {
+			return 0, fmt.Errorf("повторяющаяся метрика %q в векторе CVSS v3.1", k)
+		}
 		m[k] = v
+	}
+	for _, k := range []string{"AV", "AC", "PR", "UI", "S", "C", "I", "A"} {
+		if _, ok := m[k]; !ok {
+			return 0, fmt.Errorf("в векторе CVSS v3.1 нет обязательной базовой метрики %s", k)
+		}
 	}
 	pick := func(key string, table map[string]float64) (float64, error) {
 		v, ok := table[m[key]]

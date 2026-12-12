@@ -45,6 +45,28 @@ var displayNames = map[string]string{
 	"asp.net": "ASP.NET", "asp.net_mvc": "ASP.NET MVC", "python": "Python", "werkzeug": "Werkzeug", "django": "Django",
 	"flask": "Flask", "gunicorn": "gunicorn", "uvicorn": "uvicorn", "mysql": "MySQL", "mariadb": "MariaDB",
 	"postgresql": "PostgreSQL", "redis": "Redis", "php": "PHP", "tomcat": "Apache Tomcat", "nodejs": "Node.js", "express": "Express",
+	"jquery": "jQuery", "bootstrap": "Bootstrap", "lodash": "Lodash", "angularjs": "AngularJS", "moment": "Moment.js",
+	"ckeditor": "CKEditor", "swagger_ui": "Swagger UI", "vue": "Vue.js", "react": "React", "jenkins": "Jenkins",
+	"grafana": "Grafana", "wordpress": "WordPress", "drupal": "Drupal", "joomla": "Joomla", "mediawiki": "MediaWiki",
+	"typo3": "TYPO3", "ghost": "Ghost", "squid": "Squid", "varnish": "Varnish", "jetty": "Jetty",
+}
+
+// componentProducts — отображаемое имя пассивно найденного компонента (model.ComponentInfo.Product,
+// а также Component у находок о раскрытии версии в доп. заголовках) -> каноничное имя продукта.
+// Отдельно от aliasTable, чтобы короткие имена (react, vue, ghost …) не искались в произвольном тексте баннеров.
+var componentProducts = map[string]string{
+	"jquery": "jquery", "bootstrap": "bootstrap", "lodash": "lodash", "angularjs": "angularjs", "moment.js": "moment",
+	"ckeditor": "ckeditor", "swagger ui": "swagger_ui", "vue.js": "vue", "react": "react", "jenkins": "jenkins",
+	"grafana": "grafana", "wordpress": "wordpress", "drupal": "drupal", "joomla": "joomla", "mediawiki": "mediawiki",
+	"typo3": "typo3", "ghost": "ghost", "squid": "squid", "varnish": "varnish", "jetty": "jetty",
+	"nginx": "nginx", "apache http server": "apache_http_server", "apache tomcat": "tomcat",
+	"asp.net": "asp.net", "asp.net mvc": "asp.net_mvc",
+}
+
+// componentProduct возвращает каноничное имя продукта для отображаемого имени компонента.
+func componentProduct(name string) (string, bool) {
+	p, ok := componentProducts[strings.ToLower(strings.TrimSpace(name))]
+	return p, ok
 }
 
 // DisplayName возвращает человекочитаемое имя продукта.
@@ -69,7 +91,7 @@ var aliasRes = func() []aliasRe {
 	out := make([]aliasRe, 0, len(keys))
 	for _, k := range keys {
 		out = append(out, aliasRe{
-			re:      regexp.MustCompile("(?i)(?:^|[^a-z0-9_.])" + regexp.QuoteMeta(k) + "[ /_-]v?(\\d+(?:\\.\\d+)+[0-9A-Za-z_.+~-]*)"),
+			re:      regexp.MustCompile("(?i)(?:^|[^a-z0-9_.])" + regexp.QuoteMeta(k) + "[ /_-]v?(\\d+(?:\\.\\d+)*[0-9A-Za-z_.+~-]*)"),
 			product: aliasTable[k],
 		})
 	}
@@ -100,7 +122,9 @@ func scan(text string) []found {
 	return out
 }
 
-// Candidate — компонент, найденный пассивно: (product, version) + откуда взято.
+// Candidate — компонент, найденный пассивно: (product, version, port) + откуда взято.
+// Одинаковая пара (product, version) на разных портах — разные кандидаты (у каждого свой Port и свидетельство);
+// в находки Analyze они сводятся в одну на (product, version, CVE) с перечислением всех портов.
 type Candidate struct {
 	Product  string
 	Version  string // как в баннере (после очистки)
@@ -108,6 +132,15 @@ type Candidate struct {
 	Port     int
 	Evidence string
 	Source   string
+	Precise  bool // версия указана с достаточной точностью (иначе — неполная, сопоставляется как ветка)
+}
+
+// Collected — результат сбора кандидатов и всех компонентов с недостаточной точностью версии.
+type Collected struct {
+	Cands        []Candidate
+	Unknown      []string // службы без версии
+	Imprecise    []string // неполная версия (например, nginx 1.20 без patch) — сопоставляется только однозначно
+	Unrecognized []string // версия/продукт не распознаны (nginx «1», «vsFTPd 3.0.5» вне покрытия и т. п.)
 }
 
 func clip(s string, n int) string {
@@ -126,66 +159,121 @@ func versionUnknown(v string) bool {
 	return !strings.ContainsAny(v, "0123456789")
 }
 
-// Collect собирает кандидатов из TargetReport (services, находки раскрытия версий) БЕЗ новых запросов к цели.
-// Второе значение — список служб, у которых версия не определена (по ним выводы о CVE не делаются).
-func Collect(rep model.TargetReport) ([]Candidate, []string) {
-	var cands []Candidate
-	seen := map[string]bool{}
-	add := func(c Candidate) bool {
+func normKey(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.NewReplacer("/", " ", "_", " ").Replace(s))), " ")
+}
+
+// Collect собирает кандидатов из TargetReport (services, находки раскрытия версий) БЕЗ новых запросов к цели
+// и перечисляет все компоненты, точности версии которых недостаточно для выводов о CVE.
+func Collect(rep model.TargetReport) Collected {
+	var out Collected
+	seen := map[string]bool{}     // product|version|port
+	seenNote := map[string]bool{} // дедупликация строк ограничений
+	note := func(list *[]string, key, text string) {
+		if seenNote[key] {
+			return
+		}
+		seenNote[key] = true
+		*list = append(*list, text)
+	}
+	// add возвращает true, если строку удалось распознать как (продукт, версия).
+	add := func(c Candidate, where string) bool {
 		v, ok := ParseVersion(c.Version)
 		if !ok {
+			note(&out.Unrecognized, "u|"+c.Product+"|"+c.Version, fmt.Sprintf("%s «%s» (%s)", DisplayName(c.Product), clip(c.Version, 40), where))
 			return false
 		}
 		c.Ver = v
-		k := c.Product + "|" + v.String()
+		c.Precise = Precise(c.Product, v)
+		if !c.Precise {
+			note(&out.Imprecise, fmt.Sprintf("i|%s|%s|%d", c.Product, v.String(), c.Port), fmt.Sprintf("%s %s (%s)", DisplayName(c.Product), c.Version, where))
+		}
+		k := fmt.Sprintf("%s|%s|%d", c.Product, v.String(), c.Port)
 		if seen[k] {
 			return true
 		}
 		seen[k] = true
-		cands = append(cands, c)
+		out.Cands = append(out.Cands, c)
 		return true
 	}
-	var unknown []string
+	versionTexts := map[string]bool{} // тексты версий служб — чтобы не дублировать их по находкам
 	for _, s := range rep.Services {
 		if s.State != "" && s.State != "open" {
 			continue
 		}
 		label := fmt.Sprintf("%d/%s", s.Port, s.Service)
+		where := "порт " + label
 		ev := fmt.Sprintf("служба %d/%s: версия «%s»", s.Port, s.Protocol, clip(s.Version, 80))
 		if strings.TrimSpace(s.Basis) != "" {
 			ev += " (основание: " + clip(s.Basis, 160) + ")"
 		}
 		got := 0
+		matched := 0
 		for _, f := range scan(s.Service + " " + s.Version) {
-			if add(Candidate{Product: f.Product, Version: f.Version, Port: s.Port, Evidence: ev, Source: "services"}) {
+			matched++
+			if add(Candidate{Product: f.Product, Version: f.Version, Port: s.Port, Evidence: ev, Source: "services"}, where) {
 				got++
 			}
 		}
-		{
-			// Основание содержит исходную строку заголовка Server целиком (например, «Werkzeug/2.0.3 Python/3.9.2»),
-			// тогда как поле Version хранит только первый продукт.
-			for _, f := range scan(s.Basis) {
-				if add(Candidate{Product: f.Product, Version: f.Version, Port: s.Port, Evidence: ev, Source: "services"}) {
-					got++
-				}
+		// Основание содержит исходную строку заголовка Server целиком (например, «Werkzeug/2.0.3 Python/3.9.2»),
+		// тогда как поле Version хранит только первый продукт.
+		for _, f := range scan(s.Basis) {
+			matched++
+			if add(Candidate{Product: f.Product, Version: f.Version, Port: s.Port, Evidence: ev, Source: "services"}, where) {
+				got++
 			}
 		}
-		if got == 0 && versionUnknown(s.Version) {
-			unknown = append(unknown, label)
+		switch {
+		case versionUnknown(s.Version) && got == 0:
+			out.Unknown = append(out.Unknown, label)
+		case !versionUnknown(s.Version) && matched == 0:
+			note(&out.Unrecognized, "s|"+normKey(s.Version), fmt.Sprintf("«%s» (%s) — продукт не входит в покрытие сопоставления CVE или версия не распознана", clip(s.Version, 60), where))
 		}
+		if !versionUnknown(s.Version) {
+			versionTexts[normKey(s.Version)] = true
+		}
+	}
+	// Компоненты, пассивно извлечённые из уже полученных ответов (доп. заголовки, HTML, страницы ошибок).
+	for _, c := range rep.Components {
+		port := c.Port
+		if port == 0 {
+			port = rep.Target.TargetPort
+		}
+		where := fmt.Sprintf("компонент на порту %d", port)
+		if versionUnknown(c.Version) {
+			continue
+		}
+		ev := fmt.Sprintf("компонент %s %s на порту %d (основание: %s)", clip(c.Product, 40), clip(c.Version, 40), port, clip(c.Basis, 160))
+		if p, ok := componentProduct(c.Product); ok {
+			add(Candidate{Product: p, Version: c.Version, Port: port, Evidence: ev, Source: "components"}, where)
+		} else {
+			note(&out.Unrecognized, "c|"+normKey(c.Product+" "+c.Version), fmt.Sprintf("«%s %s» (%s) — продукт не входит в покрытие сопоставления CVE", clip(c.Product, 40), clip(c.Version, 40), where))
+		}
+		versionTexts[normKey(c.Version)] = true
 	}
 	for _, f := range rep.Findings {
 		if f.Version == "" || f.Component == "" {
 			continue
 		}
-		for _, fd := range scan(f.Component + " " + f.Version) {
-			port := f.Port
-			if port == 0 {
-				port = rep.Target.TargetPort
+		port := f.Port
+		if port == 0 {
+			port = rep.Target.TargetPort
+		}
+		where := fmt.Sprintf("находка модуля %s, порт %d", f.Module, port)
+		text := f.Component + " " + f.Version
+		fs := scan(text)
+		if len(fs) == 0 {
+			if p, ok := componentProduct(f.Component); ok && !versionUnknown(f.Version) {
+				fs = []found{{p, strings.TrimSpace(f.Version)}}
 			}
+		}
+		for _, fd := range fs {
 			add(Candidate{Product: fd.Product, Version: fd.Version, Port: port, Source: "finding:" + f.Module,
-				Evidence: fmt.Sprintf("находка модуля %s: %s %s (порт %d)", f.Module, clip(f.Component, 40), clip(f.Version, 40), port)})
+				Evidence: fmt.Sprintf("находка модуля %s: %s %s (порт %d)", f.Module, clip(f.Component, 40), clip(f.Version, 40), port)}, where)
+		}
+		if len(fs) == 0 && !versionUnknown(f.Version) && !versionTexts[normKey(f.Version)] {
+			note(&out.Unrecognized, "s|"+normKey(text), fmt.Sprintf("«%s» (%s) — продукт не входит в покрытие сопоставления CVE или версия не распознана", clip(text, 60), where))
 		}
 	}
-	return cands, unknown
+	return out
 }
