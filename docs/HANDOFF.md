@@ -52,7 +52,7 @@ rusal-web-audit/
 │   │   ├── model.go                    # все общие типы (контракты)
 │   │   └── model_test.go
 │   ├── scope/
-│   │   ├── scope.go                    # ParsePortFilter, ParseTarget, SameHost
+│   │   ├── scope.go                    # ParsePortFilter, ParseTarget, AllowRedirect (SameHost — только сравнение хоста)
 │   │   └── scope_test.go
 │   ├── targets/
 │   │   ├── loader.go                   # LoadFromFile (.txt/.csv), LoadError
@@ -67,6 +67,9 @@ rusal-web-audit/
 │   │   ├── tcp_banner.go               # модуль tcp_banner: TCP connect, баннеры, TLS/HTTP-зонды
 │   │   ├── tcp_banner_parse.go         # разбор баннеров, находки tcp_banner
 │   │   ├── nmap.go                     # опциональное обогащение nmap -sV, разбор XML
+│   │   ├── tls_audit.go                # модуль tls_audit: сертификат, TLS 1.0/1.1, шифры, HTTP→HTTPS
+│   │   ├── http_security.go            # модуль http_security: CSP/Referrer/Permissions, HSTS, cookies, CORS, OPTIONS/TRACE
+│   │   ├── tls_audit_test.go, http_security_test.go, step25_test.go, step26_test.go
 │   │   └── tcp_banner_test.go
 │   ├── orchestrator/
 │   │   ├── orchestrator.go             # RunTarget, RunBatch, BuildSummary, DedupSort
@@ -159,7 +162,7 @@ type Config struct { Registry *checks.Registry; RequestTimeout, ModuleTimeout ti
 func RunTarget(ctx, target model.Target, cfg Config) model.TargetReport
 func RunBatch(ctx, targets []model.Target, sourceFile string, cfg Config) ([]model.TargetReport, model.SummaryReport)
 func BuildSummary(reports, sourceFile, pf) model.SummaryReport
-func DedupSort(in []model.Finding) []model.Finding // ключ (TargetURL, Component, Title); при дубле находки сливаются: Evidence и Module объединяются (без повторов), берётся более строгий Status (confirmed>potential>info>not_checked), более высокая Severity, CVE/CVSS сохраняются
+func DedupSort(in []model.Finding) []model.Finding // ключ (TargetURL, Component, Title, Port, CVEKey(CVE)): порт и нормализованный набор CVE (верхний регистр, без дублей, отсортирован) входят в ключ, поэтому находки на разных портах и с разными наборами CVE не сливаются; ID находок строится так же через model.MakeFindingID(prefix, f) = MakeID(prefix, TargetURL, Component, Title, Port, CVEKey(CVE)); при дубле находки сливаются: Evidence и Module объединяются (без повторов, сравнение элементов точное), берётся более строгий Status (confirmed>potential>info>not_checked), более высокая Severity, CVE/CVSS сохраняются, при разных непустых Version вторая версия дописывается в Evidence ("Дополнительная версия: ...")
 ```
 
 Поведение: модули одной цели идут параллельно; **один общий rate limiter на хост (`target.Host`, в `RunBatch` — на все цели и модули хоста)**; таймаут модуля (по умолчанию 3×RequestTimeout) принудительный; recover от паник; ошибки модулей → `Limitations` и статус цели `partial` (`failed`, если ни один модуль не дал ok/partial). TopPriorities — до 20 находок (не info; confirmed/potential), по убыванию критичности.
@@ -182,7 +185,7 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 | `-targets` | — (.txt/.csv) |
 | `-ports` | "" (url_only) |
 | `-out` | `./reports` |
-| `-rps` | 5 (на цель; 0 = без лимита) |
+| `-rps` | 5 (на хост — один лимитер на все цели и модули хоста; 0 = без лимита) |
 | `-timeout` | 10s (на запрос; модуль = 3×) |
 | `-concurrency` | 3 (целей одновременно) |
 | `-nmap` | выкл. — обогащение tcp_banner через nmap -sV |
@@ -199,14 +202,17 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 
 ## 5. Что реализовано и проверено
 
-- ✅ scope (парсинг URL/портов, SameHost), загрузчик .txt/.csv, rate limiter, реестр модулей, оркестратор (параллелизм, таймауты, recover, дедуп, сортировка), отчёты JSON/MD/HTML + сводка, CLI.
-- ✅ Модуль `http_baseline`: GET без выхода за хост (SameHost); раскрытие версий в `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version` (с версией → low/confirmed; без версии → info); отсутствие `X-Content-Type-Options` (low), защиты от фрейминга (только для text/html; X-Frame-Options **или** CSP frame-ancestors; low), `Strict-Transport-Security` (только для итогового HTTPS; medium). Для 3xx проверка заголовков пропускается (Limitation). При ошибке сертификата — повторный GET без проверки только ради заголовков, статус `partial`.
-- ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD /`, определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info), опциональный `nmap -sV` за `-nmap` с graceful fallback.
+- ✅ scope (парсинг URL/портов, AllowRedirect), загрузчик .txt/.csv, rate limiter, реестр модулей, оркестратор (параллелизм, таймауты, recover, дедуп, сортировка), отчёты JSON/MD/HTML + сводка, CLI.
+- ✅ Модуль `http_baseline`: GET; редиректы только через `scope.AllowRedirect` (хост, порт ∈ AllowedPorts, префикс пути цели, отказ при %2f/%5c/%2e), каждый редирект ждёт лимитер; `Finding.Port` = порт итогового URL; раскрытие версий в `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version` (с версией → low/confirmed; без версии → info); отсутствие `X-Content-Type-Options` (low), защиты от фрейминга (только для text/html; X-Frame-Options **или** CSP frame-ancestors; low), `Strict-Transport-Security` (только для итогового HTTPS; medium). Для 3xx проверка заголовков пропускается (Limitation). При ошибке сертификата — повторный GET без проверки только ради заголовков, статус `partial`.
+- ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD <путь цели>` (на порту цели; на дополнительных портах при непустом пути цели HEAD не отправляется вообще — только connect/баннер/handshake, в Limitation пометка), определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info), опциональный `nmap -sV` за `-nmap` с graceful fallback.
 - ✅ Службы разных модулей на одном порту объединяются; версия `unknown` выводится как «неизвестна».
-- ✅ 55 тестов верхнего уровня + подтесты (go test -v -race ./... — все PASS): scope, targets, ratelimit, checks, model, report, оркестратор (пакет из 3 целей с недоступной, graceful degradation: паника/зависший модуль/дедуп), e2e CLI.
-- ❌ Не реализовано: всё из раздела 6, кроме пункта 1 (`tcp_banner`).
+- ✅ 92 теста (go test -v -race -count=1 ./... — все PASS): scope, targets, ratelimit, checks, model, report, оркестратор (пакет из 3 целей с недоступной, graceful degradation: паника/зависший модуль/дедуп), e2e CLI.
+- ❌ Не реализовано: всё из раздела 6, кроме пунктов 1 (`tcp_banner`), 2 (`tls_audit`) и 3 (`http_security`). Остаются auth/NTLM (4), paths (5), fingerprint+CVE (6), Web UI (7), чистка (8), сдача (9).
 
 - ✅ **Шаг 2.5 (исправления по независимому ревью и аудиту кода)** — см. docs/PROGRESS.md: политика редиректов AllowRedirect, HEAD с путём цели и корректным Host, FTP → potential, nmap с бюджетом времени и без потери результатов, слияние дублей, общий лимитер на хост, Server без версии → unknown, нет header-находок на ответах ≥400, экранирование ~~~ в Markdown, пересчёт счётчика закрытых портов после nmap.
+
+- ✅ **Шаг 2.6 (фикс 4 точек ревью)**: нет `HEAD /` на доп. портах при непустом пути цели; `AllowRedirect` отклоняет `%2f`/`%5c`/`%2e`; `Finding.Port` + `MakeFindingID`/ключ `DedupSort` с портом и нормализованными CVE, `joinUnique` без `strings.Contains`, разные версии сохраняются в Evidence; документация и тест реального процесса nmap (fake-скрипт в PATH).
+- ✅ **Шаг 3**: модули `tls_audit` (сертификат: срок/ещё не действителен/<30 дней/имя/недоверенный или самоподписанный/MD5-SHA1/RSA<2048; TLS 1.0 и 1.1 отдельными handshake; RC4/3DES — medium, CBC без AEAD — low; для http-цели — находка «HTTP без шифрования» и при 443 ∈ AllowedPorts — доступность HTTPS и редирект) и `http_security` (CSP/Referrer-Policy/Permissions-Policy только для HTML; слабый HSTS; cookies с маскированием значений; CORS-проба с Origin audit-cors-check.invalid; OPTIONS Allow → potential; TRACE → confirmed только при эхо маркера). Оба модуля — только стандартная библиотека, cfg.Wait перед каждым соединением/запросом, Port в находках.
 
 ## 6. Следующие шаги (в порядке приоритета)
 
@@ -221,8 +227,8 @@ HTML — самодостаточный (inline CSS, без внешних ре�
 | # | Модуль / файл | Что делает | Особые требования |
 |---|---|---|---|
 | 1 | ✅ **РЕАЛИЗОВАНО как `tcp_banner`** (`internal/checks/tcp_banner.go`, `tcp_banner_parse.go`, `nmap.go`) | `net.DialTimeout` по `target.AllowedPorts`, граб баннера (для HTTP — HEAD/GET, для остальных — read с таймаутом), `ServiceInfo` (state open/closed/filtered, Basis = «баннер»/«ответ HTTP»). Опционально `nmap -sV -oX -` с парсингом XML, **если nmap есть в PATH** (иначе Limitation) | Строго AllowedPorts; не больше rate limit; не слать нестандартных пейлоадов; nmap — только обогащение, своя логика обязательна (Т4) |
-| 2 | `internal/checks/tls.go` (`tls`) | `crypto/tls`: поддерживаемые версии TLS 1.0–1.3 (по одному рукопожатию на версию), слабые шифры (RC4/3DES/CBC-only — по списку suite), сертификат: срок, CN/SAN vs host, самоподписанный, цепочка, длина ключа; редирект HTTP→HTTPS (`SameHost`) | Только рукопожатия; для не-HTTPS цели — `skipped`; версии TLS 1.0/1.1 — только если рукопожатие реально прошло; Go 1.27 может не уметь старые suites — фиксировать Limitation, а не молчать |
-| 3 | `internal/checks/cookies_cors.go` | Set-Cookie: `Secure` (на HTTPS), `HttpOnly`, `SameSite`; CORS: `Access-Control-Allow-Origin: *` вместе с `Allow-Credentials: true` или отражение произвольного `Origin` (один запрос с `Origin: https://audit.invalid`); методы через `OPTIONS` (`Allow`): TRACE/PUT/DELETE; Referrer-Policy / Permissions-Policy / CSP | Cookies: не считать «сессионными» без признаков (имя, значение); флаг для не-чувствительных cookie — `low`/info; CORS: `*` без credentials — не уязвимость высокой критичности |
+| 2 | ✅ **РЕАЛИЗОВАНО как `tls_audit`** (`internal/checks/tls_audit.go`; планировалось `tls.go`, редирект проверяется через `AllowRedirect`, не `SameHost`) | `crypto/tls`: поддерживаемые версии TLS 1.0–1.3 (по одному рукопожатию на версию), слабые шифры (RC4/3DES/CBC-only — по списку suite), сертификат: срок, CN/SAN vs host, самоподписанный, цепочка, длина ключа; редирект HTTP→HTTPS (`SameHost`) | Только рукопожатия; для не-HTTPS цели — `skipped`; версии TLS 1.0/1.1 — только если рукопожатие реально прошло; Go 1.27 может не уметь старые suites — фиксировать Limitation, а не молчать |
+| 3 | ✅ **РЕАЛИЗОВАНО как `http_security`** (`internal/checks/http_security.go`; cookies, CORS, OPTIONS/TRACE, CSP/Referrer/Permissions/слабый HSTS) | Set-Cookie: `Secure` (на HTTPS), `HttpOnly`, `SameSite`; CORS: `Access-Control-Allow-Origin: *` вместе с `Allow-Credentials: true` или отражение произвольного `Origin` (один запрос с `Origin: https://audit.invalid`); методы через `OPTIONS` (`Allow`): TRACE/PUT/DELETE; Referrer-Policy / Permissions-Policy / CSP | Cookies: не считать «сессионными» без признаков (имя, значение); флаг для не-чувствительных cookie — `low`/info; CORS: `*` без credentials — не уязвимость высокой критичности |
 | 4 | `internal/checks/auth.go` | `WWW-Authenticate`: NTLM/Negotiate/Basic; Basic по HTTP (без TLS) — confirmed; NTLM-challenge: безопасный запрос `Authorization: NTLM <Type1>` без учётных данных → разбор Type2 (NetBIOS/DNS-имя домена и хоста) — **без логина и подбора** | Это не «обход аутентификации»: отправляется только пустой Type1; если сомневаешься — ограничься заголовком |
 | 5 | `internal/checks/paths.go` | Небольшой фиксированный словарь (≤ 25 путей): `/robots.txt`, `/sitemap.xml`, `/swagger`, `/swagger/index.html`, `/openapi.json`, `/.git/HEAD`, `/.env`, `/metrics`, `/actuator`, `/server-status`, `/trace.axd`, `/elmah.axd`, directory listing, `*.js.map` (из ссылок на JS на главной), debug/stack-trace на заведомо несуществующем пути | **Защита от soft-404 у React SPA:** сначала запросить заведомо случайный путь (`/zz-<random>`) и запомнить «отпечаток» (статус, длина, хеш тела, Content-Type); путь засчитывается, только если ответ **отличается** от отпечатка И содержимое соответствует ожидаемому (`.git/HEAD` начинается с `ref:`; `.env` содержит `KEY=`; swagger — JSON с `openapi`/`swagger`; не HTML-оболочка SPA). Никакого брутфорса, без рекурсии, не читать секреты целиком — в Evidence максимум первые ~200 символов, значения маскировать |
 | 6 | `internal/fingerprint/` + `internal/checks/cve.go` | Извлечение (продукт, версия) из Server/X-Powered-By/X-AspNet-Version/баннеров/HTML (`<meta generator>`, версии JS-библиотек), нормализация в CPE; матч с локальной базой CVE (`data/cve/*.json`, срез NVD/БДУ ФСТЭК, `go:embed` или файл) по диапазонам версий; CVSS v3.1: балл + вектор + источник | **Никакой отправки URL наружу**; онлайн (NVD/OSV) — только (продукт, версия). Совпадение только по версии → `potential`; версия не определена → не искать. Проверить поддержанные/«backported» версии (дистрибутивные пакеты) → `potential` + Limitation. Severity по CVSS: ≥9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low |

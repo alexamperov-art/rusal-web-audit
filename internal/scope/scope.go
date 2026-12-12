@@ -239,14 +239,48 @@ func AllowRedirect(target model.Target, next *url.URL) bool {
 	if !okPort {
 		return false
 	}
+	nextEsc := next.EscapedPath()
 	if base, err := url.Parse(target.NormalizedURL); err == nil {
-		prefix := strings.TrimRight(path.Clean("/"+base.Path), "/")
+		// Сравниваем по EscapedPath(): закодированные разделители (%2f, %5c) и точки (%2e)
+		// не должны превращаться в обход префикса пути цели.
+		prefix := strings.TrimRight(path.Clean("/"+normPercent(base.EscapedPath())), "/")
+		np := path.Clean("/" + normPercent(nextEsc))
 		if prefix != "" {
-			np := path.Clean("/" + next.Path)
 			if np != prefix && !strings.HasPrefix(np, prefix+"/") {
 				return false
 			}
+			// закодированные разделители допустимы только внутри самого префикса цели
+			if hasEncodedSeparator(np[len(prefix):]) {
+				return false
+			}
+			return true
 		}
 	}
+	if hasEncodedSeparator(normPercent(nextEsc)) {
+		return false
+	}
 	return true
+}
+
+// normPercent приводит шестнадцатеричные цифры после «%» к верхнему регистру (%2f == %2F).
+func normPercent(p string) string {
+	b := []byte(p)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] != '%' {
+			continue
+		}
+		for j := i + 1; j <= i+2; j++ {
+			if b[j] >= 'a' && b[j] <= 'f' {
+				b[j] -= 'a' - 'A'
+			}
+		}
+		i += 2
+	}
+	return string(b)
+}
+
+// hasEncodedSeparator сообщает о закодированных «/» (%2F), «\\» (%5C), «.» (%2E) или обратной косой в пути.
+func hasEncodedSeparator(p string) bool {
+	u := strings.ToUpper(p)
+	return strings.Contains(u, "%2F") || strings.Contains(u, "%5C") || strings.Contains(u, "%2E") || strings.Contains(p, "\\")
 }

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -19,7 +20,7 @@ func TestDedupMergesEvidenceStatusSeverity(t *testing.T) {
 	a := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", Module: "http_baseline", Evidence: "ev-A",
 		Status: model.StatusPotential, Severity: model.SeverityLow, CVE: []string{"CVE-1"}}
 	b := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", Module: "tcp_banner", Evidence: "ev-B",
-		Status: model.StatusConfirmed, Severity: model.SeverityHigh, CVE: []string{"CVE-1", "CVE-2"}, CVSSv31: f64(7.5), CVSSSource: "NVD"}
+		Status: model.StatusConfirmed, Severity: model.SeverityHigh, CVE: []string{"cve-1"}, CVSSv31: f64(7.5), CVSSSource: "NVD"}
 	dup := a // полный дубль: Evidence не должен задваиваться
 	out := DedupSort([]model.Finding{a, b, dup})
 	if len(out) != 1 {
@@ -38,7 +39,7 @@ func TestDedupMergesEvidenceStatusSeverity(t *testing.T) {
 	if m.Status != model.StatusConfirmed || m.Severity != model.SeverityHigh {
 		t.Errorf("status=%s severity=%s", m.Status, m.Severity)
 	}
-	if len(m.CVE) != 2 || m.CVSSv31 == nil || *m.CVSSv31 != 7.5 || m.CVSSSource != "NVD" {
+	if len(m.CVE) != 1 || m.CVSSv31 == nil || *m.CVSSv31 != 7.5 || m.CVSSSource != "NVD" {
 		t.Errorf("CVE/CVSS: %+v %v", m.CVE, m.CVSSv31)
 	}
 	// обратный порядок: более строгий статус у менее критичной находки тоже сохраняется
@@ -110,5 +111,84 @@ func TestRunModuleKeepsLatePartialResult(t *testing.T) {
 	}
 	if rep.Status != model.TargetPartial {
 		t.Errorf("статус цели %s", rep.Status)
+	}
+}
+
+func TestDedupDifferentPortsNotMerged(t *testing.T) {
+	mk := func(port int) model.Finding {
+		return model.Finding{TargetURL: "u", Component: "tls", Title: "Просроченный сертификат", Port: port, Status: model.StatusConfirmed, Severity: model.SeverityHigh, Evidence: fmt.Sprintf("порт %d", port), Module: "tls_audit"}
+	}
+	out := DedupSort([]model.Finding{mk(443), mk(8443), mk(443)})
+	if len(out) != 2 {
+		t.Fatalf("находки на разных портах слиплись: %d", len(out))
+	}
+	if model.MakeFindingID("X", mk(443)) == model.MakeFindingID("X", mk(8443)) {
+		t.Error("ID находок на разных портах совпали")
+	}
+}
+
+func TestDedupDifferentCVENotMerged(t *testing.T) {
+	a := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", CVE: []string{"CVE-2021-1"}, CVSSv31: f64(5.0), Status: model.StatusPotential, Severity: model.SeverityMedium, Evidence: "a"}
+	b := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", CVE: []string{"CVE-2022-2"}, CVSSv31: f64(9.8), Status: model.StatusPotential, Severity: model.SeverityCritical, Evidence: "b"}
+	out := DedupSort([]model.Finding{a, b})
+	if len(out) != 2 {
+		t.Fatalf("находки с разными CVE слиплись: %d", len(out))
+	}
+	for _, f := range out {
+		if len(f.CVE) != 1 || f.CVSSv31 == nil {
+			t.Errorf("CVE/CVSS перепутаны: %+v", f)
+		}
+		if f.CVE[0] == "CVE-2021-1" && *f.CVSSv31 != 5.0 || f.CVE[0] == "CVE-2022-2" && *f.CVSSv31 != 9.8 {
+			t.Errorf("CVSS не соответствует CVE: %v %v", f.CVE, *f.CVSSv31)
+		}
+	}
+	// тот же набор CVE в другом порядке/регистре — это один ключ
+	c := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", CVE: []string{"cve-2022-2", "CVE-2021-1"}, Evidence: "c"}
+	d := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", CVE: []string{"CVE-2021-1", "CVE-2022-2"}, Evidence: "d"}
+	if got := DedupSort([]model.Finding{c, d}); len(got) != 1 {
+		t.Errorf("одинаковые наборы CVE должны сливаться: %d", len(got))
+	}
+}
+
+func TestJoinUniqueKeepsSubstrings(t *testing.T) {
+	cases := []struct{ a, b, sep, want string }{
+		{"Server: nginx/1.18.0", "Server: nginx", "\n---\n", "Server: nginx/1.18.0\n---\nServer: nginx"},
+		{"Server: nginx", "Server: nginx/1.18.0", "\n---\n", "Server: nginx\n---\nServer: nginx/1.18.0"},
+		{"http_baseline", "http", ", ", "http_baseline, http"},
+		{"http", "http_baseline", ", ", "http, http_baseline"},
+		{"tcp_banner, http", "http", ", ", "tcp_banner, http"},
+		{"a", "a", ", ", "a"},
+		{"a", "", ", ", "a"},
+		{"", "b", ", ", "b"},
+	}
+	for _, c := range cases {
+		if got := joinUnique(c.a, c.b, c.sep); got != c.want {
+			t.Errorf("joinUnique(%q,%q)=%q, ожидали %q", c.a, c.b, got, c.want)
+		}
+	}
+	// те же случаи через DedupSort: оба порядка
+	for _, pair := range [][2]string{{"Server: nginx/1.18.0", "Server: nginx"}, {"Server: nginx", "Server: nginx/1.18.0"}} {
+		out := DedupSort([]model.Finding{
+			{TargetURL: "u", Component: "c", Title: "T", Evidence: pair[0], Module: "http_baseline"},
+			{TargetURL: "u", Component: "c", Title: "T", Evidence: pair[1], Module: "http"},
+		})
+		if len(out) != 1 || !strings.Contains(out[0].Evidence, pair[0]+"\n---\n"+pair[1]) || out[0].Module != "http_baseline, http" {
+			t.Errorf("подстрочные Evidence/Module потеряны: %q / %q", out[0].Evidence, out[0].Module)
+		}
+	}
+}
+
+func TestMergeKeepsDifferentVersions(t *testing.T) {
+	a := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", Version: "1.18.0", Severity: model.SeverityLow, Evidence: "ev-a"}
+	b := model.Finding{TargetURL: "u", Component: "nginx", Title: "T", Version: "1.25.3", Severity: model.SeverityLow, Evidence: "ev-b"}
+	out := DedupSort([]model.Finding{a, b})
+	if len(out) != 1 || out[0].Version != "1.18.0" || !strings.Contains(out[0].Evidence, "Дополнительная версия: 1.25.3") {
+		t.Errorf("вторая версия потеряна: %+v", out)
+	}
+	// одинаковые версии — без дописывания
+	b.Version = "1.18.0"
+	out = DedupSort([]model.Finding{a, b})
+	if strings.Contains(out[0].Evidence, "Дополнительная версия") {
+		t.Errorf("лишняя пометка версии: %q", out[0].Evidence)
 	}
 }

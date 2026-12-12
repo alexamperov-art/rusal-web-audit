@@ -33,7 +33,7 @@
 <h3><span class="badge {{.Severity}}">{{.Severity.Label}}</span>{{.Title}}</h3>
 <div class="muted">{{.Status.Label}} · модуль {{.Module}} · {{.ID}}</div>
 <div class="kv" style="margin-top:8px">
-<div>Компонент</div><div>{{.Component}}{{if .Version}} {{.Version}}{{end}}</div>
+<div>Компонент</div><div>{{.Component}}{{if .Version}} {{.Version}}{{end}}{{portNote .}}</div>
 <div>Описание</div><div>{{.Description}}</div>
 <div>Критичность</div><div>{{.Severity.Label}}. {{.SeverityRationale}}</div>
 {{if .CVE}}<div>CVE</div><div>{{join .CVE ", "}}</div>{{end}}

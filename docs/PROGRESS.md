@@ -2,6 +2,8 @@
 
 Проект: `/workspace/rusal-web-audit`. Время — Asia/Krasnoyarsk (UTC+7), 12.12.2026.
 
+> **Примечание.** Записи Шагов 1–2 ниже — исторические: поведение `SameHost` для редиректов, `-rps` «на цель», FTP `confirmed` и таймаут nmap `max(60s, 6×timeout)` обновлено начиная с Шага 2.5 (редиректы — `scope.AllowRedirect`, RPS — на хост, FTP — `potential`, nmap — бюджет дедлайна). Актуальное состояние — в HANDOFF.md.
+
 ## Шаги
 
 | # | Шаг | Результат |
@@ -128,8 +130,26 @@ Smoke-тест бинарника на локальных моках (HTTP 18081
 
 Изменения поведения: в строгом режиме (без `-ports`) редирект http→https:443 теперь блокируется, если 443 не в AllowedPorts (фиксируется в Limitation); RPS теперь считается на хост, а не на цель.
 
+## Шаг 2.6 + Шаг 3: фикс 4 точек ревью и модули `tls_audit` / `http_security`
+
+### Шаг 2.6 — фикс 4 точек
+| # | Исправление | Файлы | Тесты |
+|---|---|---|---|
+| 1 | `tcp_banner`: на портах ≠ порт цели при непустом пути цели (≠ `/`) HEAD не отправляется ни по HTTP, ни поверх TLS (только connect, баннер, TLS handshake); в Limitation — «HTTP-зонд на дополнительных портах пропущен из-за ограничения пути цели»; на порту цели HEAD идёт с путём и query | internal/checks/tcp_banner.go | TestTCPBannerNoHeadOnExtraPortsWhenTargetHasPath, TestTCPBannerHeadOnExtraPortsWithRootPath, TestTCPBannerHeadUsesTargetPathAndHostPort (обновлён) |
+| 2 | `AllowRedirect` сравнивает по `EscapedPath()` (шестнадцатеричные цифры нормализуются), отклоняет `%2f`/`%2F`/`%5c`/`%2e` и обратную косую вне префикса цели; цель с `%2f` в пути сравнивается по закодированному префиксу | internal/scope/scope.go | TestAllowRedirectEncodedSeparators (21 случай: %2f, %2F, %5c, %2e%2e, %2E%2E, //evil.com, app-other, trailing slash, цель с %2f) |
+| 3 | `Finding.Port` (`json:"port,omitempty"`) заполняется всеми модулями; `model.MakeFindingID` и ключ `DedupSort` включают порт и нормализованный (верхний регистр, отсортированный, без дублей) список CVE; `joinUnique` — точное сравнение элементов по `sep` (без `strings.Contains`); `mergeFindings` дописывает `Дополнительная версия: …` при разных версиях; CVE при слиянии нормализуются | internal/model/model.go, internal/orchestrator/orchestrator.go, internal/checks/http_baseline.go, internal/checks/tcp_banner_parse.go | TestDedupDifferentPortsNotMerged, TestDedupDifferentCVENotMerged, TestJoinUniqueKeepsSubstrings, TestMergeKeepsDifferentVersions, TestFindingPortSetByModules |
+| 4 | Документация: README (FTP `potential`, политика HEAD, `-out ./submission/reports`, `-nmap` вне лимитера, `moduleGrace = 1s`), HANDOFF (`SameHost`→`AllowRedirect`, `-rps` на хост, `HEAD`), подсказка `-rps` в `cmd/audit/main.go`, пометка об исторических записях; `examples/sample-report-tcp/` перегенерирован; тест реального процесса nmap (fake-скрипт в PATH: флаги, порты только из AllowedPorts, убийство процесса при отмене ctx) | README.md, docs/, cmd/audit/main.go, examples/ | TestRealNmapProcessReceivesFlagsAndPorts, TestRealNmapProcessKilledOnContextCancel |
+
+### Шаг 3 — модули
+- `tls_audit` (internal/checks/tls_audit.go): handshake через `net.Dialer` + `tls.Client` (`InsecureSkipVerify` только чтобы получить цепочку, дальше ручная проверка `VerifyHostname` / `Verify` отдельно от срока, чтобы проблемы не маскировали друг друга); каждое соединение — после `cfg.Wait`; только порты из `AllowedPorts`. ServiceInfo `https`, версия `unknown`, Basis «TLS handshake: TLS 1.3, TLS_…».
+- `http_security` (internal/checks/http_security.go): GET (редиректы через `AllowRedirect` + лимитер), затем GET с Origin, OPTIONS и TRACE; fallback на `InsecureSkipVerify` с `partial` при ошибке сертификата; ответы ≥400 и редиректы не анализируются.
+- Тесты: tls_audit_test.go (14), http_security_test.go (12); сертификаты генерируются на лету (`crypto/ecdsa`/`crypto/rsa` + `x509.CreateCertificate`), для изоляции проверок используется тестовый УЦ через `tlsAuditRoots`.
+- Ограничения: клиент Go определяет TLS 1.0/1.1 только своим рукопожатием (отказ = «не поддерживается», находки нет); слабые шифры определяются по шифру, выбранному при обычном handshake (набор клиента Go по умолчанию не предлагает RC4/3DES); тело ответа не анализируется (CSP/Referrer в `<meta>` не учитываются, об этом сказано в описании находки); для http-цели проверка HTTPS идёт только на порту 443, если он входит в `AllowedPorts`.
+
+Итог проверки Шага 2.6 + 3: `gofmt -l .` — пусто; `go vet ./...` — чисто; `go test -v -race -count=1 ./...` — 92 теста PASS, 0 FAIL, 0 SKIP (8 пакетов ok); `go build -o bin/audit ./cmd/audit` — успешно; `./bin/audit -list-checks` — http_baseline, tcp_banner, tls_audit, http_security. Smoke: локальный http-сервер с моками FTP/SSH (`examples/sample-report-tcp/` перегенерирован) и локальный HTTPS с самоподписанным сертификатом — отчёты построены, значение cookie в отчётах отсутствует.
+
 ## Известные ограничения каркаса
 
-- Реализованы `http_baseline` и `tcp_banner`. Нет TLS-модуля, cookies/CORS, auth, путей, CVE/CVSS, веб-UI — см. HANDOFF.
+- Реализованы `http_baseline`, `tcp_banner`, `tls_audit` и `http_security`. Нет auth/NTLM, путей, CVE/CVSS, веб-UI — см. HANDOFF.
 - Фильтр портов используется модулем `tcp_banner` (`Target.AllowedPorts`).
 - IDN-хосты нужно указывать в punycode.

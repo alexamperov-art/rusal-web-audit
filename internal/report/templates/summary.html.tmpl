@@ -35,7 +35,7 @@
 {{range $i, $f := .TopPriorities}}
 <div class="card">
 <h3><span class="badge {{$f.Severity}}">{{$f.Severity.Label}}</span>{{$f.Title}}</h3>
-<div class="muted">{{$f.TargetURL}} · {{$f.Status.Label}} · {{$f.Component}}{{if $f.Version}} {{$f.Version}}{{end}}</div>
+<div class="muted">{{$f.TargetURL}} · {{$f.Status.Label}} · {{$f.Component}}{{if $f.Version}} {{$f.Version}}{{end}}{{portNote $f}}</div>
 <div style="margin-top:6px"><b>Что сделать:</b> {{$f.Recommendation}}</div>
 </div>
 {{else}}<div class="card muted">Находок, требующих устранения, не выявлено.</div>{{end}}

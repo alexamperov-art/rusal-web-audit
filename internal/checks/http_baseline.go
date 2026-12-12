@@ -115,6 +115,17 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 
 	final := resp.Request.URL
 	finalScheme := strings.ToLower(final.Scheme)
+	// Порт итогового URL (после редиректов).
+	finalPort := target.TargetPort
+	if p := final.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil {
+			finalPort = n
+		}
+	} else if finalScheme == "https" {
+		finalPort = 443
+	} else if finalScheme == "http" {
+		finalPort = 80
+	}
 	observed := time.Now().UTC()
 	mkEv := func(extra string) string {
 		return fmt.Sprintf("GET %s -> HTTP %d. %s", final.String(), resp.StatusCode, extra)
@@ -123,7 +134,8 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 		f.TargetURL = target.NormalizedURL
 		f.Module = httpBaselineName
 		f.ObservedAt = observed
-		f.ID = model.MakeID("HB", f.TargetURL, f.Component, f.Title)
+		f.Port = finalPort
+		f.ID = model.MakeFindingID("HB", f)
 		res.Findings = append(res.Findings, f)
 	}
 
@@ -225,16 +237,6 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 	}
 
 	// --- Служба ---
-	finalPort := target.TargetPort
-	if p := final.Port(); p != "" {
-		if n, err := strconv.Atoi(p); err == nil {
-			finalPort = n
-		}
-	} else if finalScheme == "https" {
-		finalPort = 443
-	} else if finalScheme == "http" {
-		finalPort = 80
-	}
 	svc := model.ServiceInfo{Port: finalPort, Protocol: "tcp", Service: finalScheme, Version: "unknown", State: "open"}
 	if serverHdr != "" {
 		if m := productVersionRe.FindStringSubmatch(serverHdr); m != nil {

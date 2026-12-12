@@ -37,7 +37,7 @@ func run(args []string) int {
 		targetsFlag = fs.String("targets", "", "файл со списком URL (.txt — по одному на строку; .csv — колонка url или первая колонка)")
 		portsFlag   = fs.String("ports", "", "фильтр портов, например \"80,443,8080\" или \"8000-8010,443\"; пусто = только порт из URL")
 		outFlag     = fs.String("out", "./reports", "каталог для отчётов")
-		rpsFlag     = fs.Float64("rps", 5, "лимит запросов в секунду на цель (0 — без лимита)")
+		rpsFlag     = fs.Float64("rps", 5, "лимит запросов в секунду на хост (общий для всех целей и модулей хоста; 0 — без лимита)")
 		timeoutFlag = fs.Duration("timeout", 10*time.Second, "таймаут одного запроса (таймаут модуля = 3x)")
 		concFlag    = fs.Int("concurrency", 3, "сколько целей сканировать одновременно")
 		listFlag    = fs.Bool("list-checks", false, "показать зарегистрированные модули и выйти")

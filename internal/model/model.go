@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -92,6 +94,7 @@ type Finding struct {
 	TargetURL         string        `json:"target_url"`
 	Component         string        `json:"component"`
 	Version           string        `json:"version,omitempty"`
+	Port              int           `json:"port,omitempty"` // порт, к которому относится находка (0 — не привязана к порту)
 	Title             string        `json:"title"`
 	Description       string        `json:"description"`
 	Status            FindingStatus `json:"status"`
@@ -232,4 +235,25 @@ type SummaryReport struct {
 func MakeID(prefix string, parts ...string) string {
 	sum := sha1.Sum([]byte(strings.Join(parts, "\x00")))
 	return prefix + "-" + hex.EncodeToString(sum[:])[:10]
+}
+
+// CVEKey — нормализованный ключ списка CVE (верхний регистр, без дублей, отсортирован).
+func CVEKey(cve []string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range cve {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if c != "" && !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// MakeFindingID строит стабильный ID находки с учётом порта и нормализованного списка CVE,
+// чтобы одинаковые проблемы на разных портах или с разными CVE не получали один ID.
+func MakeFindingID(prefix string, f Finding) string {
+	return MakeID(prefix, f.TargetURL, f.Component, f.Title, strconv.Itoa(f.Port), CVEKey(f.CVE))
 }
