@@ -59,3 +59,54 @@ func TestAllowRedirect(t *testing.T) {
 		t.Error("nil next должен давать false")
 	}
 }
+
+func TestAllowRedirectEncodedSeparators(t *testing.T) {
+	mk := func(raw string) model.Target {
+		tg, err := ParseTarget(raw, model.PortFilter{Mode: model.PortModeURLOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tg
+	}
+	pref := mk("http://example.com/team-03/app1")
+	root := mk("http://example.com/")
+	app := mk("http://example.com/team-03/app")
+	enc := mk("http://example.com/team%2f03/app")
+	cases := []struct {
+		name   string
+		target model.Target
+		next   string
+		want   bool
+	}{
+		{"%2f в хвосте", pref, "http://example.com/team-03/app1%2fx", false},
+		{"%2F в хвосте", pref, "http://example.com/team-03/app1/%2Fx", false},
+		{"%2f вместо слэша к другому подпути", pref, "http://example.com/team-03%2fapp1", false},
+		{"%5c", pref, "http://example.com/team-03/app1/%5cx", false},
+		{"%5C", pref, "http://example.com/team-03/app1/%5Cx", false},
+		{"%2e%2e", pref, "http://example.com/team-03/app1/%2e%2e/%2e%2e/team-04/x", false},
+		{"%2E%2E", pref, "http://example.com/team-03/app1/%2E%2E/%2E%2E/team-04/x", false},
+		{"%2e%2e при корневой цели", root, "http://example.com/a/%2e%2e/b", false},
+		{"%2f при корневой цели", root, "http://example.com/a%2fb", false},
+		{"//evil.com как путь при префиксе", pref, "http://example.com//evil.com/x", false},
+		{"//evil.com как путь при корневой цели (тот же хост)", root, "http://example.com//evil.com/x", true},
+		{"схема-относительный //evil.com", root, "//evil.com/x", false},
+		{"app-other вне префикса app", app, "http://example.com/team-03/app-other", false},
+		{"app/x внутри префикса app", app, "http://example.com/team-03/app/x", true},
+		{"trailing slash у next", pref, "http://example.com/team-03/app1/", true},
+		{"trailing slash у цели", mk("http://example.com/team-03/app1/"), "http://example.com/team-03/app1", true},
+		{"обычный путь внутри", pref, "http://example.com/team-03/app1/login?x=1%202", true},
+		{"цель с %2f: тот же префикс (регистр %2F)", enc, "http://example.com/team%2F03/app/x", true},
+		{"цель с %2f: подмена на реальный слэш", enc, "http://example.com/team/03/app", false},
+		{"цель с %2f: %2e%2e после префикса", enc, "http://example.com/team%2f03/app/%2e%2e", false},
+		{"цель с %2f: другой префикс", enc, "http://example.com/team%2f04/app", false},
+	}
+	for _, c := range cases {
+		u, err := url.Parse(c.next)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := AllowRedirect(c.target, u); got != c.want {
+			t.Errorf("%s: AllowRedirect(%s -> %s)=%v, ожидали %v", c.name, c.target.NormalizedURL, c.next, got, c.want)
+		}
+	}
+}

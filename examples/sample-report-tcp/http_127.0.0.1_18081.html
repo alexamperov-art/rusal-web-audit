@@ -28,47 +28,75 @@ ul{margin:6px 0 6px 20px;padding:0}
 </head>
 <body><div class="wrap">
 <h1>Отчёт по цели: http://127.0.0.1:18081/</h1>
-<div class="muted">Статус сканирования: <span class="badge ok">выполнено</span> · начало 12.12.2026 12:07:35 (UTC&#43;7) · длительность 2303 мс</div>
+<div class="muted">Статус сканирования: <span class="badge ok">выполнено</span> · начало 12.12.2026 13:20:00 (UTC&#43;7) · длительность 5602 мс</div>
 
 <h2>Сводка</h2>
 <div class="card badges">
-<span class="critical">Критическая: 0</span><span class="high">Высокая: 0</span><span class="medium">Средняя: 1</span><span class="low">Низкая: 3</span><span class="info">Информационная: 2</span>
+<span class="critical">Критическая: 0</span><span class="high">Высокая: 0</span><span class="medium">Средняя: 3</span><span class="low">Низкая: 6</span><span class="info">Информационная: 4</span>
 <div class="kv" style="margin-top:8px">
 <div>Хост</div><div>127.0.0.1</div>
 <div>Порт цели</div><div>18081</div>
 <div>Разрешённые порты</div><div>18021, 18022, 18081, 18082, 18099</div>
-<div>Выполненные модули</div><div>http_baseline, tcp_banner</div>
+<div>Выполненные модули</div><div>http_baseline, tcp_banner, tls_audit, http_security</div>
 </div>
 </div>
 
 <h2>Обнаруженные службы</h2>
 
 <table><tr><th>Порт</th><th>Протокол</th><th>Служба</th><th>Версия</th><th>Основание</th><th>Состояние</th></tr>
-<tr><td>18021</td><td>tcp</td><td>ftp</td><td>vsFTPd 3.0.5</td><td>TCP banner: 220 vsFTPd 3.0.5</td><td>open</td></tr><tr><td>18022</td><td>tcp</td><td>ssh</td><td>OpenSSH 8.9p1</td><td>TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3</td><td>open</td></tr><tr><td>18081</td><td>tcp</td><td>http</td><td>BaseHTTP/0.6</td><td>HTTP-заголовок Server; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5</td><td>open</td></tr><tr><td>18099</td><td>tcp</td><td>unknown</td><td>неизвестна</td><td>TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды не дали ответа</td><td>open</td></tr>
+<tr><td>18021</td><td>tcp</td><td>ftp</td><td>vsFTPd 3.0.5</td><td>TCP banner: 220 (vsFTPd 3.0.5)</td><td>open</td></tr><tr><td>18022</td><td>tcp</td><td>ssh</td><td>OpenSSH 8.9p1</td><td>TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu</td><td>open</td></tr><tr><td>18081</td><td>tcp</td><td>http</td><td>BaseHTTP/0.6</td><td>HTTP-заголовок Server: BaseHTTP/0.6 Python/3.13.5; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5</td><td>open</td></tr><tr><td>18099</td><td>tcp</td><td>unknown</td><td>неизвестна</td><td>TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды не дали ответа</td><td>open</td></tr>
 </table>
 
 
-<h2>Находки (6)</h2>
+<h2>Находки (13)</h2>
 
 <div class="card">
-<h3><span class="badge medium">Средняя</span>Доступен незашифрованный протокол FTP</h3>
-<div class="muted">Подтверждено · модуль tcp_banner · TCP-ca8e59fccb</div>
+<h3><span class="badge medium">Средняя</span>У cookie отсутствует флаг HttpOnly</h3>
+<div class="muted">Подтверждено · модуль http_security · HS-f8cdf613c9</div>
 <div class="kv" style="margin-top:8px">
-<div>Компонент</div><div>vsFTPd (порт 18021/tcp)</div>
-<div>Описание</div><div>Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.</div>
-<div>Критичность</div><div>Средняя. Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).</div>
+<div>Компонент</div><div>Cookie sessionid · порт 18081</div>
+<div>Описание</div><div>Cookie доступна скриптам на странице (document.cookie); при XSS её значение может быть похищено.</div>
+<div>Критичность</div><div>Средняя. Имя cookie указывает на сессионный/аутентификационный токен. CVSS не присваивается (нет CVE).</div>
 
 <div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
-<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 vsFTPd 3.0.5&#34;</pre></div>
-<div>Рекомендация</div><div>Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Set-Cookie: sessionid=&lt;redacted&gt;; Path=/</pre></div>
+<div>Рекомендация</div><div>Установить флаг HttpOnly для всех cookie, не читаемых клиентским кодом.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge medium">Средняя</span>Сервис доступен по незашифрованному протоколу HTTP</h3>
+<div class="muted">Подтверждено · модуль tls_audit · TLS-230768b00e</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP/HTTPS · порт 18081</div>
+<div>Описание</div><div>Сервис отвечает по HTTP без TLS: передаваемые данные, cookies и учётные данные могут быть перехвачены или изменены в сети.</div>
+<div>Критичность</div><div>Средняя. Подтверждён успешный HTTP-ответ без шифрования; последствия зависят от того, какие данные передаются. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200 (схема http, TLS не используется)</pre></div>
+<div>Рекомендация</div><div>Перевести сервис на HTTPS (TLS 1.2/1.3), настроить постоянный редирект HTTP→HTTPS и HSTS; доступ по HTTP закрыть или ограничить.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge medium">Средняя</span>Обнаружен FTP-сервис; поддержка принудительного TLS (FTPS) пассивным баннером не подтверждена</h3>
+<div class="muted">Потенциальная уязвимость · модуль tcp_banner · TCP-c34f7816d0</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>vsFTPd (порт 18021/tcp)</div>
+<div>Описание</div><div>Служба представилась FTP-баннером. Пассивный баннер не показывает, требует ли сервер защищённый канал (Explicit FTPS, команда AUTH TLS); такая проверка не выполнялась, так как требует отправки команд в службу. Если принудительный TLS не включён, учётные данные и файлы передаются открытым текстом.</div>
+<div>Критичность</div><div>Средняя. Потенциально незашифрованная передача учётных данных и данных; факт отсутствия FTPS не подтверждён, требуется ручная проверка (AUTH TLS). CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 (vsFTPd 3.0.5)&#34;; проверка AUTH TLS не выполнялась</pre></div>
+<div>Рекомендация</div><div>Проверить поддержку и обязательность FTPS (AUTH TLS, PROT P); если принудительный TLS не включён — включить его или перейти на SFTP, либо ограничить доступ доверенными сетями; отключить анонимный доступ.</div>
 </div>
 </div>
 
 <div class="card">
 <h3><span class="badge low">Низкая</span>Раскрытие версии ПО в заголовке Server</h3>
-<div class="muted">Подтверждено · модуль http_baseline · HB-b6420a7ea2</div>
+<div class="muted">Подтверждено · модуль http_baseline · HB-49494d04cb</div>
 <div class="kv" style="margin-top:8px">
-<div>Компонент</div><div>BaseHTTP 0.6</div>
+<div>Компонент</div><div>BaseHTTP 0.6 · порт 18081</div>
 <div>Описание</div><div>Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.</div>
 <div>Критичность</div><div>Низкая. Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).</div>
 
@@ -79,10 +107,38 @@ ul{margin:6px 0 6px 20px;padding:0}
 </div>
 
 <div class="card">
-<h3><span class="badge low">Низкая</span>Отсутствует заголовок X-Content-Type-Options</h3>
-<div class="muted">Подтверждено · модуль http_baseline · HB-9151ae4589</div>
+<h3><span class="badge low">Низкая</span>У cookie не задан атрибут SameSite</h3>
+<div class="muted">Подтверждено · модуль http_security · HS-b647989534</div>
 <div class="kv" style="margin-top:8px">
-<div>Компонент</div><div>HTTP security headers</div>
+<div>Компонент</div><div>Cookie sessionid · порт 18081</div>
+<div>Описание</div><div>Атрибут SameSite не указан: поведение зависит от браузера, возможны межсайтовые запросы с cookie (CSRF).</div>
+<div>Критичность</div><div>Низкая. Современные браузеры по умолчанию применяют Lax, поэтому риск ограничен. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Set-Cookie: sessionid=&lt;redacted&gt;; Path=/</pre></div>
+<div>Рекомендация</div><div>Задать SameSite=Lax (или Strict) для сессионных cookie; None — только вместе с Secure и при реальной необходимости.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует заголовок Content-Security-Policy</h3>
+<div class="muted">Подтверждено · модуль http_security · HS-975eb850c9</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers · порт 18081</div>
+<div>Описание</div><div>HTML-ответ не содержит политики Content-Security-Policy, которая ограничивает источники скриптов и снижает ущерб от XSS. Политика, заданная через &lt;meta&gt;, не анализировалась (тело ответа не разбирается).</div>
+<div>Критичность</div><div>Низкая. Эшелонированная защита от XSS; отсутствие CSP само по себе не уязвимость, но усиливает последствия XSS. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Content-Type: text/html; заголовок Content-Security-Policy в ответе отсутствует</pre></div>
+<div>Рекомендация</div><div>Добавить Content-Security-Policy (например, default-src &#39;self&#39;; script-src &#39;self&#39;; object-src &#39;none&#39;; frame-ancestors &#39;self&#39;) и вводить её сначала в режиме Report-Only.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует заголовок X-Content-Type-Options</h3>
+<div class="muted">Подтверждено · модуль http_baseline · HB-608ecf8014</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers · порт 18081</div>
 <div>Описание</div><div>Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).</div>
 <div>Критичность</div><div>Низкая. Ослабляет защиту от XSS через подмену типа содержимого; эксплуатация требует дополнительных условий. CVSS не присваивается (нет CVE).</div>
 
@@ -94,9 +150,9 @@ ul{margin:6px 0 6px 20px;padding:0}
 
 <div class="card">
 <h3><span class="badge low">Низкая</span>Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)</h3>
-<div class="muted">Подтверждено · модуль http_baseline · HB-bab3c27a10</div>
+<div class="muted">Подтверждено · модуль http_baseline · HB-3afc084f90</div>
 <div class="kv" style="margin-top:8px">
-<div>Компонент</div><div>HTTP security headers</div>
+<div>Компонент</div><div>HTTP security headers · порт 18081</div>
 <div>Описание</div><div>HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.</div>
 <div>Критичность</div><div>Низкая. Требует действий пользователя и наличия чувствительных действий на странице. CVSS не присваивается (нет CVE).</div>
 
@@ -107,41 +163,83 @@ ul{margin:6px 0 6px 20px;padding:0}
 </div>
 
 <div class="card">
+<h3><span class="badge low">Низкая</span>Сервер заявляет потенциально небезопасные HTTP-методы</h3>
+<div class="muted">Потенциальная уязвимость · модуль http_security · HS-37953de4ec</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP methods · порт 18081</div>
+<div>Описание</div><div>В ответе на OPTIONS перечислены методы, изменяющие данные или проксирующие соединения: PUT, DELETE. Реальная возможность записи/удаления не проверялась (запросы PUT/DELETE не отправлялись) и зависит от прав и маршрутизации.</div>
+<div>Критичность</div><div>Низкая. Заявленный метод не означает фактическую возможность его использования; требуется ручная проверка. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>OPTIONS http://127.0.0.1:18081/ -&gt; HTTP 200; Allow/Public: GET, HEAD, PUT, DELETE</pre></div>
+<div>Рекомендация</div><div>Отключить неиспользуемые методы на веб-сервере/прокси (nginx — limit_except; IIS — Request Filtering → HTTP Verbs; приложение — явный белый список).</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge info">Информационная</span>Отсутствует заголовок Permissions-Policy</h3>
+<div class="muted">Подтверждено · модуль http_security · HS-64101e958a</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers · порт 18081</div>
+<div>Описание</div><div>Заголовок не задан: страница и встроенные фреймы могут использовать мощные возможности браузера (камера, геолокация и др.) без явных ограничений.</div>
+<div>Критичность</div><div>Информационная. Информационное замечание по hardening. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Content-Type: text/html; заголовок Permissions-Policy в ответе отсутствует</pre></div>
+<div>Рекомендация</div><div>Добавить Permissions-Policy, отключив неиспользуемые возможности (например, camera=(), microphone=(), geolocation=()).</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge info">Информационная</span>Отсутствует заголовок Referrer-Policy</h3>
+<div class="muted">Подтверждено · модуль http_security · HS-fc2848ddb2</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers · порт 18081</div>
+<div>Описание</div><div>Заголовок не задан: браузер применяет политику по умолчанию, и полный URL страницы может передаваться на сторонние ресурсы.</div>
+<div>Критичность</div><div>Информационная. Информационное замечание по hardening; влияние зависит от содержимого URL. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Content-Type: text/html; заголовок Referrer-Policy в ответе отсутствует</pre></div>
+<div>Рекомендация</div><div>Добавить Referrer-Policy: strict-origin-when-cross-origin (или no-referrer).</div>
+</div>
+</div>
+
+<div class="card">
 <h3><span class="badge info">Информационная</span>Раскрытие версии сетевой службы в TCP-баннере</h3>
-<div class="muted">Подтверждено · модуль tcp_banner · TCP-52d49f91d0</div>
+<div class="muted">Подтверждено · модуль tcp_banner · TCP-bf3f9f09bb</div>
 <div class="kv" style="margin-top:8px">
 <div>Компонент</div><div>OpenSSH_8.9p1 (порт 18022/tcp)</div>
 <div>Описание</div><div>Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.</div>
 <div>Критичность</div><div>Информационная. Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).</div>
 
 <div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
-<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18022 — сервер прислал баннер: &#34;SSH-2.0-OpenSSH_8.9p1 Ubuntu-3&#34;</pre></div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18022 — сервер прислал баннер: &#34;SSH-2.0-OpenSSH_8.9p1 Ubuntu&#34;</pre></div>
 <div>Рекомендация</div><div>Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.</div>
 </div>
 </div>
 
 <div class="card">
 <h3><span class="badge info">Информационная</span>Раскрытие версии сетевой службы в TCP-баннере</h3>
-<div class="muted">Подтверждено · модуль tcp_banner · TCP-e634276ab7</div>
+<div class="muted">Подтверждено · модуль tcp_banner · TCP-7c74745bcd</div>
 <div class="kv" style="margin-top:8px">
 <div>Компонент</div><div>vsFTPd (порт 18021/tcp)</div>
 <div>Описание</div><div>Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.</div>
 <div>Критичность</div><div>Информационная. Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).</div>
 
 <div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
-<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 vsFTPd 3.0.5&#34;</pre></div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 (vsFTPd 3.0.5)&#34;</pre></div>
 <div>Рекомендация</div><div>Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.</div>
 </div>
 </div>
 
 
 <h2>Ограничения и ошибки</h2>
-<div class="card"><ul><li>tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</li></ul></div>
+<div class="card"><ul><li>tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</li><li>tls_audit: Порт 443 не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена</li></ul></div>
 
 
 <h2>Результаты модулей</h2>
 <table><tr><th>Модуль</th><th>Статус</th><th>Находок</th><th>Время, мс</th><th>Примечание</th></tr>
-<tr><td>http_baseline</td><td>ok</td><td>3</td><td>401</td><td></td></tr><tr><td>tcp_banner</td><td>ok</td><td>3</td><td>2303</td><td>проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</td></tr>
+<tr><td>http_baseline</td><td>ok</td><td>3</td><td>401</td><td></td></tr><tr><td>tcp_banner</td><td>ok</td><td>3</td><td>5601</td><td>проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</td></tr><tr><td>tls_audit</td><td>ok</td><td>1</td><td>1</td><td>Порт 443 не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена</td></tr><tr><td>http_security</td><td>ok</td><td>6</td><td>2201</td><td></td></tr>
 </table>
 <p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов. Безопасный режим: без эксплуатации, подбора паролей и нагрузки.</p>
 </div></body></html>

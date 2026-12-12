@@ -94,10 +94,12 @@ func (r *Registry) Get(name string) (Check, bool) {
 }
 
 // DefaultRegistry — реестр со всеми реализованными модулями.
-// Новые модули (tcp_ports, tls, cookies_cors, auth, paths, cve) регистрируются здесь.
+// Новые модули (auth, paths, cve) регистрируются здесь.
 func DefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.MustRegister(HTTPBaseline{})
 	r.MustRegister(TCPBanner{})
+	r.MustRegister(TLSAudit{})
+	r.MustRegister(HTTPSecurity{})
 	return r
 }

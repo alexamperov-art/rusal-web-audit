@@ -26,6 +26,7 @@ var funcs = template.FuncMap{
 	"ints":       joinInts,
 	"ver":        verLabel,
 	"cvss":       cvssText,
+	"portNote":   portSuffix,
 	"statusT":    targetStatusLabel,
 	"fmtTime":    fmtTime,
 	"portFilter": portFilterText,
@@ -201,7 +202,7 @@ func writeFinding(b *strings.Builder, f model.Finding) {
 	}
 	fmt.Fprintf(b, "### [%s] %s\n\n", f.Severity.Label(), f.Title)
 	fmt.Fprintf(b, "- **ID:** %s · **Статус:** %s · **Модуль:** %s\n", f.ID, f.Status.Label(), f.Module)
-	fmt.Fprintf(b, "- **Компонент:** %s%s\n", f.Component, ver)
+	fmt.Fprintf(b, "- **Компонент:** %s%s%s\n", f.Component, ver, portSuffix(f))
 	fmt.Fprintf(b, "- **Описание:** %s\n", f.Description)
 	fmt.Fprintf(b, "- **Критичность:** %s. %s\n", f.Severity.Label(), f.SeverityRationale)
 	if len(f.CVE) > 0 {
@@ -295,4 +296,12 @@ func SummaryMarkdown(s model.SummaryReport) string {
 		fmt.Fprintf(&b, "- %s\n", l)
 	}
 	return b.String()
+}
+
+// portSuffix — " · порт N", если находка привязана к порту.
+func portSuffix(f model.Finding) string {
+	if f.Port > 0 && !strings.Contains(f.Component, fmt.Sprintf("порт %d", f.Port)) {
+		return fmt.Sprintf(" · порт %d", f.Port)
+	}
+	return ""
 }

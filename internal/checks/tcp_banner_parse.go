@@ -128,7 +128,8 @@ func serviceFindings(target model.Target, port int, d detection, evidence string
 		f.Module = tcpBannerName
 		f.ObservedAt = now
 		f.Component = fmt.Sprintf("%s (порт %d/tcp)", comp, port)
-		f.ID = model.MakeID("TCP", f.TargetURL, f.Component, f.Title)
+		f.Port = port
+		f.ID = model.MakeFindingID("TCP", f)
 		out = append(out, f)
 	}
 	switch d.service {

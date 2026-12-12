@@ -209,11 +209,16 @@ func runModule(ctx context.Context, m checks.Check, target model.Target, ccfg ch
 // При объединении свидетельства и модули сохраняются, берутся более строгие Status и Severity,
 // непустые CVE/CVSS не теряются.
 func DedupSort(in []model.Finding) []model.Finding {
-	type key struct{ t, c, title string }
+	// Ключ включает порт и нормализованный список CVE: находки на разных портах и с разными CVE не сливаются.
+	type key struct {
+		t, c, title string
+		port        int
+		cve         string
+	}
 	idx := map[key]int{}
 	out := make([]model.Finding, 0, len(in))
 	for _, f := range in {
-		k := key{f.TargetURL, f.Component, f.Title}
+		k := key{f.TargetURL, f.Component, f.Title, f.Port, model.CVEKey(f.CVE)}
 		if i, ok := idx[k]; ok {
 			out[i] = mergeFindings(out[i], f)
 			continue
@@ -237,22 +242,30 @@ func statusRank(s model.FindingStatus) int {
 	return 0
 }
 
+// joinUnique присоединяет элементы b к a (оба — списки через sep); сравнение элементов точное
+// (по trimmed), порядок сохраняется. Подстроки не считаются дублями:
+// "Server: nginx" после "Server: nginx/1.18.0" и "http" после "http_baseline" сохраняются.
 func joinUnique(a, b, sep string) string {
-	if b == "" {
+	if strings.TrimSpace(b) == "" {
 		return a
 	}
-	if a == "" {
+	if strings.TrimSpace(a) == "" {
 		return b
 	}
+	seen := map[string]bool{}
 	for _, p := range strings.Split(a, sep) {
-		if strings.TrimSpace(p) == strings.TrimSpace(b) {
-			return a
+		seen[strings.TrimSpace(p)] = true
+	}
+	out := a
+	for _, p := range strings.Split(b, sep) {
+		t := strings.TrimSpace(p)
+		if t == "" || seen[t] {
+			continue
 		}
+		seen[t] = true
+		out += sep + p
 	}
-	if strings.Contains(a, b) {
-		return a
-	}
-	return a + sep + b
+	return out
 }
 
 // mergeFindings сливает две находки об одной проблеме на одном объекте.
@@ -273,7 +286,8 @@ func mergeFindings(a, b model.Finding) model.Finding {
 	seen := map[string]bool{}
 	var cves []string
 	for _, c := range append(append([]string{}, a.CVE...), b.CVE...) {
-		if !seen[c] {
+		c = strings.ToUpper(strings.TrimSpace(c))
+		if c != "" && !seen[c] {
 			seen[c] = true
 			cves = append(cves, c)
 		}
@@ -290,6 +304,9 @@ func mergeFindings(a, b model.Finding) model.Finding {
 	}
 	if m.Version == "" {
 		m.Version = other.Version
+	} else if other.Version != "" && other.Version != m.Version {
+		// разные версии не теряем
+		m.Evidence = joinUnique(m.Evidence, "Дополнительная версия: "+other.Version, "\n---\n")
 	}
 	return m
 }

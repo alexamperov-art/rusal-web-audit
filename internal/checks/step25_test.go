@@ -213,9 +213,9 @@ func TestTCPBannerHeadUsesTargetPathAndHostPort(t *testing.T) {
 	if host != fmt.Sprintf("127.0.0.1:%d", targetMock.port) {
 		t.Errorf("Host для нестандартного порта: %q", host)
 	}
-	line, host = otherMock.got()
-	if line != "HEAD / HTTP/1.1" || host != fmt.Sprintf("127.0.0.1:%d", otherMock.port) {
-		t.Errorf("другой порт: %q / %q", line, host)
+	// на дополнительном порту при ограничении пути цели HEAD не отправляется (см. step26_test.go)
+	if line, _ = otherMock.got(); line != "" {
+		t.Errorf("доп. порт получил HEAD при ограничении пути: %q", line)
 	}
 	s, ok := svcFor(res, targetMock.port)
 	if !ok || s.Service != "http" || s.Version != "nginx/1.24.0" {

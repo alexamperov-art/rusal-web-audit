@@ -14,12 +14,14 @@
     ]
   },
   "status": "ok",
-  "started_at": "2026-12-12T05:07:35.42557648Z",
-  "finished_at": "2026-12-12T05:07:37.729085503Z",
-  "duration_ms": 2303,
+  "started_at": "2026-12-12T06:20:00.444368088Z",
+  "finished_at": "2026-12-12T06:20:06.046575639Z",
+  "duration_ms": 5602,
   "checks_executed": [
     "http_baseline",
-    "tcp_banner"
+    "tcp_banner",
+    "tls_audit",
+    "http_security"
   ],
   "check_results": [
     {
@@ -27,10 +29,11 @@
       "status": "ok",
       "findings": [
         {
-          "id": "HB-b6420a7ea2",
+          "id": "HB-49494d04cb",
           "target_url": "http://127.0.0.1:18081/",
           "component": "BaseHTTP",
           "version": "0.6",
+          "port": 18081,
           "title": "Раскрытие версии ПО в заголовке Server",
           "description": "Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
           "status": "confirmed",
@@ -39,12 +42,13 @@
           "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5",
           "recommendation": "Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.",
           "module": "http_baseline",
-          "observed_at": "2026-12-12T05:07:35.827116374Z"
+          "observed_at": "2026-12-12T06:20:00.846599372Z"
         },
         {
-          "id": "HB-9151ae4589",
+          "id": "HB-608ecf8014",
           "target_url": "http://127.0.0.1:18081/",
           "component": "HTTP security headers",
+          "port": 18081,
           "title": "Отсутствует заголовок X-Content-Type-Options",
           "description": "Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).",
           "status": "confirmed",
@@ -53,12 +57,13 @@
           "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует",
           "recommendation": "Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.",
           "module": "http_baseline",
-          "observed_at": "2026-12-12T05:07:35.827116374Z"
+          "observed_at": "2026-12-12T06:20:00.846599372Z"
         },
         {
-          "id": "HB-bab3c27a10",
+          "id": "HB-3afc084f90",
           "target_url": "http://127.0.0.1:18081/",
           "component": "HTTP security headers",
+          "port": 18081,
           "title": "Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)",
           "description": "HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.",
           "status": "confirmed",
@@ -67,7 +72,7 @@
           "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют",
           "recommendation": "Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors 'self'.",
           "module": "http_baseline",
-          "observed_at": "2026-12-12T05:07:35.827116374Z"
+          "observed_at": "2026-12-12T06:20:00.846599372Z"
         }
       ],
       "services": [
@@ -76,7 +81,7 @@
           "protocol": "tcp",
           "service": "http",
           "version": "BaseHTTP/0.6",
-          "basis": "HTTP-заголовок Server",
+          "basis": "HTTP-заголовок Server: BaseHTTP/0.6 Python/3.13.5",
           "state": "open"
         }
       ],
@@ -87,46 +92,49 @@
       "status": "ok",
       "findings": [
         {
-          "id": "TCP-ca8e59fccb",
+          "id": "TCP-c34f7816d0",
           "target_url": "http://127.0.0.1:18081/",
           "component": "vsFTPd (порт 18021/tcp)",
-          "title": "Доступен незашифрованный протокол FTP",
-          "description": "Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.",
-          "status": "confirmed",
+          "port": 18021,
+          "title": "Обнаружен FTP-сервис; поддержка принудительного TLS (FTPS) пассивным баннером не подтверждена",
+          "description": "Служба представилась FTP-баннером. Пассивный баннер не показывает, требует ли сервер защищённый канал (Explicit FTPS, команда AUTH TLS); такая проверка не выполнялась, так как требует отправки команд в службу. Если принудительный TLS не включён, учётные данные и файлы передаются открытым текстом.",
+          "status": "potential",
           "severity": "medium",
-          "severity_rationale": "Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).",
-          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
-          "recommendation": "Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.",
+          "severity_rationale": "Потенциально незашифрованная передача учётных данных и данных; факт отсутствия FTPS не подтверждён, требуется ручная проверка (AUTH TLS). CVSS не присваивается (нет CVE).",
+          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 (vsFTPd 3.0.5)\"; проверка AUTH TLS не выполнялась",
+          "recommendation": "Проверить поддержку и обязательность FTPS (AUTH TLS, PROT P); если принудительный TLS не включён — включить его или перейти на SFTP, либо ограничить доступ доверенными сетями; отключить анонимный доступ.",
           "module": "tcp_banner",
-          "observed_at": "2026-12-12T05:07:35.626846945Z"
+          "observed_at": "2026-12-12T06:20:01.645418244Z"
         },
         {
-          "id": "TCP-e634276ab7",
+          "id": "TCP-7c74745bcd",
           "target_url": "http://127.0.0.1:18081/",
           "component": "vsFTPd (порт 18021/tcp)",
+          "port": 18021,
           "title": "Раскрытие версии сетевой службы в TCP-баннере",
           "description": "Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
           "status": "confirmed",
           "severity": "info",
           "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
-          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+          "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 (vsFTPd 3.0.5)\"",
           "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
           "module": "tcp_banner",
-          "observed_at": "2026-12-12T05:07:35.626846945Z"
+          "observed_at": "2026-12-12T06:20:01.645418244Z"
         },
         {
-          "id": "TCP-52d49f91d0",
+          "id": "TCP-bf3f9f09bb",
           "target_url": "http://127.0.0.1:18081/",
           "component": "OpenSSH_8.9p1 (порт 18022/tcp)",
+          "port": 18022,
           "title": "Раскрытие версии сетевой службы в TCP-баннере",
           "description": "Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
           "status": "confirmed",
           "severity": "info",
           "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
-          "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3\"",
+          "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu\"",
           "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
           "module": "tcp_banner",
-          "observed_at": "2026-12-12T05:07:36.026736951Z"
+          "observed_at": "2026-12-12T06:20:01.245793705Z"
         }
       ],
       "services": [
@@ -135,7 +143,7 @@
           "protocol": "tcp",
           "service": "ftp",
           "version": "vsFTPd 3.0.5",
-          "basis": "TCP banner: 220 vsFTPd 3.0.5",
+          "basis": "TCP banner: 220 (vsFTPd 3.0.5)",
           "state": "open"
         },
         {
@@ -143,7 +151,7 @@
           "protocol": "tcp",
           "service": "ssh",
           "version": "OpenSSH 8.9p1",
-          "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3",
+          "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu",
           "state": "open"
         },
         {
@@ -164,7 +172,129 @@
         }
       ],
       "limitation": "проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью",
-      "duration_ms": 2303
+      "duration_ms": 5601
+    },
+    {
+      "module": "tls_audit",
+      "status": "ok",
+      "findings": [
+        {
+          "id": "TLS-230768b00e",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP/HTTPS",
+          "port": 18081,
+          "title": "Сервис доступен по незашифрованному протоколу HTTP",
+          "description": "Сервис отвечает по HTTP без TLS: передаваемые данные, cookies и учётные данные могут быть перехвачены или изменены в сети.",
+          "status": "confirmed",
+          "severity": "medium",
+          "severity_rationale": "Подтверждён успешный HTTP-ответ без шифрования; последствия зависят от того, какие данные передаются. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200 (схема http, TLS не используется)",
+          "recommendation": "Перевести сервис на HTTPS (TLS 1.2/1.3), настроить постоянный редирект HTTP→HTTPS и HSTS; доступ по HTTP закрыть или ограничить.",
+          "module": "tls_audit",
+          "observed_at": "2026-12-12T06:20:00.444863998Z"
+        }
+      ],
+      "services": [],
+      "limitation": "Порт 443 не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена",
+      "duration_ms": 1
+    },
+    {
+      "module": "http_security",
+      "status": "ok",
+      "findings": [
+        {
+          "id": "HS-975eb850c9",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP security headers",
+          "port": 18081,
+          "title": "Отсутствует заголовок Content-Security-Policy",
+          "description": "HTML-ответ не содержит политики Content-Security-Policy, которая ограничивает источники скриптов и снижает ущерб от XSS. Политика, заданная через \u003cmeta\u003e, не анализировалась (тело ответа не разбирается).",
+          "status": "confirmed",
+          "severity": "low",
+          "severity_rationale": "Эшелонированная защита от XSS; отсутствие CSP само по себе не уязвимость, но усиливает последствия XSS. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Content-Security-Policy в ответе отсутствует",
+          "recommendation": "Добавить Content-Security-Policy (например, default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'self') и вводить её сначала в режиме Report-Only.",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        },
+        {
+          "id": "HS-fc2848ddb2",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP security headers",
+          "port": 18081,
+          "title": "Отсутствует заголовок Referrer-Policy",
+          "description": "Заголовок не задан: браузер применяет политику по умолчанию, и полный URL страницы может передаваться на сторонние ресурсы.",
+          "status": "confirmed",
+          "severity": "info",
+          "severity_rationale": "Информационное замечание по hardening; влияние зависит от содержимого URL. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Referrer-Policy в ответе отсутствует",
+          "recommendation": "Добавить Referrer-Policy: strict-origin-when-cross-origin (или no-referrer).",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        },
+        {
+          "id": "HS-64101e958a",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP security headers",
+          "port": 18081,
+          "title": "Отсутствует заголовок Permissions-Policy",
+          "description": "Заголовок не задан: страница и встроенные фреймы могут использовать мощные возможности браузера (камера, геолокация и др.) без явных ограничений.",
+          "status": "confirmed",
+          "severity": "info",
+          "severity_rationale": "Информационное замечание по hardening. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Permissions-Policy в ответе отсутствует",
+          "recommendation": "Добавить Permissions-Policy, отключив неиспользуемые возможности (например, camera=(), microphone=(), geolocation=()).",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        },
+        {
+          "id": "HS-f8cdf613c9",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "Cookie sessionid",
+          "port": 18081,
+          "title": "У cookie отсутствует флаг HttpOnly",
+          "description": "Cookie доступна скриптам на странице (document.cookie); при XSS её значение может быть похищено.",
+          "status": "confirmed",
+          "severity": "medium",
+          "severity_rationale": "Имя cookie указывает на сессионный/аутентификационный токен. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Set-Cookie: sessionid=\u003credacted\u003e; Path=/",
+          "recommendation": "Установить флаг HttpOnly для всех cookie, не читаемых клиентским кодом.",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        },
+        {
+          "id": "HS-b647989534",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "Cookie sessionid",
+          "port": 18081,
+          "title": "У cookie не задан атрибут SameSite",
+          "description": "Атрибут SameSite не указан: поведение зависит от браузера, возможны межсайтовые запросы с cookie (CSRF).",
+          "status": "confirmed",
+          "severity": "low",
+          "severity_rationale": "Современные браузеры по умолчанию применяют Lax, поэтому риск ограничен. CVSS не присваивается (нет CVE).",
+          "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Set-Cookie: sessionid=\u003credacted\u003e; Path=/",
+          "recommendation": "Задать SameSite=Lax (или Strict) для сессионных cookie; None — только вместе с Secure и при реальной необходимости.",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        },
+        {
+          "id": "HS-37953de4ec",
+          "target_url": "http://127.0.0.1:18081/",
+          "component": "HTTP methods",
+          "port": 18081,
+          "title": "Сервер заявляет потенциально небезопасные HTTP-методы",
+          "description": "В ответе на OPTIONS перечислены методы, изменяющие данные или проксирующие соединения: PUT, DELETE. Реальная возможность записи/удаления не проверялась (запросы PUT/DELETE не отправлялись) и зависит от прав и маршрутизации.",
+          "status": "potential",
+          "severity": "low",
+          "severity_rationale": "Заявленный метод не означает фактическую возможность его использования; требуется ручная проверка. CVSS не присваивается (нет CVE).",
+          "evidence": "OPTIONS http://127.0.0.1:18081/ -\u003e HTTP 200; Allow/Public: GET, HEAD, PUT, DELETE",
+          "recommendation": "Отключить неиспользуемые методы на веб-сервере/прокси (nginx — limit_except; IIS — Request Filtering → HTTP Verbs; приложение — явный белый список).",
+          "module": "http_security",
+          "observed_at": "2026-12-12T06:20:00.646455041Z"
+        }
+      ],
+      "services": [],
+      "duration_ms": 2201
     }
   ],
   "services": [
@@ -173,7 +303,7 @@
       "protocol": "tcp",
       "service": "ftp",
       "version": "vsFTPd 3.0.5",
-      "basis": "TCP banner: 220 vsFTPd 3.0.5",
+      "basis": "TCP banner: 220 (vsFTPd 3.0.5)",
       "state": "open"
     },
     {
@@ -181,7 +311,7 @@
       "protocol": "tcp",
       "service": "ssh",
       "version": "OpenSSH 8.9p1",
-      "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3",
+      "basis": "TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu",
       "state": "open"
     },
     {
@@ -189,7 +319,7 @@
       "protocol": "tcp",
       "service": "http",
       "version": "BaseHTTP/0.6",
-      "basis": "HTTP-заголовок Server; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5",
+      "basis": "HTTP-заголовок Server: BaseHTTP/0.6 Python/3.13.5; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5",
       "state": "open"
     },
     {
@@ -203,24 +333,56 @@
   ],
   "findings": [
     {
-      "id": "TCP-ca8e59fccb",
+      "id": "HS-f8cdf613c9",
       "target_url": "http://127.0.0.1:18081/",
-      "component": "vsFTPd (порт 18021/tcp)",
-      "title": "Доступен незашифрованный протокол FTP",
-      "description": "Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.",
+      "component": "Cookie sessionid",
+      "port": 18081,
+      "title": "У cookie отсутствует флаг HttpOnly",
+      "description": "Cookie доступна скриптам на странице (document.cookie); при XSS её значение может быть похищено.",
       "status": "confirmed",
       "severity": "medium",
-      "severity_rationale": "Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).",
-      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
-      "recommendation": "Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.",
-      "module": "tcp_banner",
-      "observed_at": "2026-12-12T05:07:35.626846945Z"
+      "severity_rationale": "Имя cookie указывает на сессионный/аутентификационный токен. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Set-Cookie: sessionid=\u003credacted\u003e; Path=/",
+      "recommendation": "Установить флаг HttpOnly для всех cookie, не читаемых клиентским кодом.",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
     },
     {
-      "id": "HB-b6420a7ea2",
+      "id": "TLS-230768b00e",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP/HTTPS",
+      "port": 18081,
+      "title": "Сервис доступен по незашифрованному протоколу HTTP",
+      "description": "Сервис отвечает по HTTP без TLS: передаваемые данные, cookies и учётные данные могут быть перехвачены или изменены в сети.",
+      "status": "confirmed",
+      "severity": "medium",
+      "severity_rationale": "Подтверждён успешный HTTP-ответ без шифрования; последствия зависят от того, какие данные передаются. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200 (схема http, TLS не используется)",
+      "recommendation": "Перевести сервис на HTTPS (TLS 1.2/1.3), настроить постоянный редирект HTTP→HTTPS и HSTS; доступ по HTTP закрыть или ограничить.",
+      "module": "tls_audit",
+      "observed_at": "2026-12-12T06:20:00.444863998Z"
+    },
+    {
+      "id": "TCP-c34f7816d0",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "vsFTPd (порт 18021/tcp)",
+      "port": 18021,
+      "title": "Обнаружен FTP-сервис; поддержка принудительного TLS (FTPS) пассивным баннером не подтверждена",
+      "description": "Служба представилась FTP-баннером. Пассивный баннер не показывает, требует ли сервер защищённый канал (Explicit FTPS, команда AUTH TLS); такая проверка не выполнялась, так как требует отправки команд в службу. Если принудительный TLS не включён, учётные данные и файлы передаются открытым текстом.",
+      "status": "potential",
+      "severity": "medium",
+      "severity_rationale": "Потенциально незашифрованная передача учётных данных и данных; факт отсутствия FTPS не подтверждён, требуется ручная проверка (AUTH TLS). CVSS не присваивается (нет CVE).",
+      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 (vsFTPd 3.0.5)\"; проверка AUTH TLS не выполнялась",
+      "recommendation": "Проверить поддержку и обязательность FTPS (AUTH TLS, PROT P); если принудительный TLS не включён — включить его или перейти на SFTP, либо ограничить доступ доверенными сетями; отключить анонимный доступ.",
+      "module": "tcp_banner",
+      "observed_at": "2026-12-12T06:20:01.645418244Z"
+    },
+    {
+      "id": "HB-49494d04cb",
       "target_url": "http://127.0.0.1:18081/",
       "component": "BaseHTTP",
       "version": "0.6",
+      "port": 18081,
       "title": "Раскрытие версии ПО в заголовке Server",
       "description": "Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.",
       "status": "confirmed",
@@ -229,12 +391,43 @@
       "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5",
       "recommendation": "Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.",
       "module": "http_baseline",
-      "observed_at": "2026-12-12T05:07:35.827116374Z"
+      "observed_at": "2026-12-12T06:20:00.846599372Z"
     },
     {
-      "id": "HB-9151ae4589",
+      "id": "HS-b647989534",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "Cookie sessionid",
+      "port": 18081,
+      "title": "У cookie не задан атрибут SameSite",
+      "description": "Атрибут SameSite не указан: поведение зависит от браузера, возможны межсайтовые запросы с cookie (CSRF).",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Современные браузеры по умолчанию применяют Lax, поэтому риск ограничен. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Set-Cookie: sessionid=\u003credacted\u003e; Path=/",
+      "recommendation": "Задать SameSite=Lax (или Strict) для сессионных cookie; None — только вместе с Secure и при реальной необходимости.",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
+    },
+    {
+      "id": "HS-975eb850c9",
       "target_url": "http://127.0.0.1:18081/",
       "component": "HTTP security headers",
+      "port": 18081,
+      "title": "Отсутствует заголовок Content-Security-Policy",
+      "description": "HTML-ответ не содержит политики Content-Security-Policy, которая ограничивает источники скриптов и снижает ущерб от XSS. Политика, заданная через \u003cmeta\u003e, не анализировалась (тело ответа не разбирается).",
+      "status": "confirmed",
+      "severity": "low",
+      "severity_rationale": "Эшелонированная защита от XSS; отсутствие CSP само по себе не уязвимость, но усиливает последствия XSS. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Content-Security-Policy в ответе отсутствует",
+      "recommendation": "Добавить Content-Security-Policy (например, default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'self') и вводить её сначала в режиме Report-Only.",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
+    },
+    {
+      "id": "HB-608ecf8014",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "port": 18081,
       "title": "Отсутствует заголовок X-Content-Type-Options",
       "description": "Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).",
       "status": "confirmed",
@@ -243,12 +436,13 @@
       "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует",
       "recommendation": "Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.",
       "module": "http_baseline",
-      "observed_at": "2026-12-12T05:07:35.827116374Z"
+      "observed_at": "2026-12-12T06:20:00.846599372Z"
     },
     {
-      "id": "HB-bab3c27a10",
+      "id": "HB-3afc084f90",
       "target_url": "http://127.0.0.1:18081/",
       "component": "HTTP security headers",
+      "port": 18081,
       "title": "Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)",
       "description": "HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.",
       "status": "confirmed",
@@ -257,43 +451,91 @@
       "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют",
       "recommendation": "Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors 'self'.",
       "module": "http_baseline",
-      "observed_at": "2026-12-12T05:07:35.827116374Z"
+      "observed_at": "2026-12-12T06:20:00.846599372Z"
     },
     {
-      "id": "TCP-52d49f91d0",
+      "id": "HS-37953de4ec",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP methods",
+      "port": 18081,
+      "title": "Сервер заявляет потенциально небезопасные HTTP-методы",
+      "description": "В ответе на OPTIONS перечислены методы, изменяющие данные или проксирующие соединения: PUT, DELETE. Реальная возможность записи/удаления не проверялась (запросы PUT/DELETE не отправлялись) и зависит от прав и маршрутизации.",
+      "status": "potential",
+      "severity": "low",
+      "severity_rationale": "Заявленный метод не означает фактическую возможность его использования; требуется ручная проверка. CVSS не присваивается (нет CVE).",
+      "evidence": "OPTIONS http://127.0.0.1:18081/ -\u003e HTTP 200; Allow/Public: GET, HEAD, PUT, DELETE",
+      "recommendation": "Отключить неиспользуемые методы на веб-сервере/прокси (nginx — limit_except; IIS — Request Filtering → HTTP Verbs; приложение — явный белый список).",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
+    },
+    {
+      "id": "HS-64101e958a",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "port": 18081,
+      "title": "Отсутствует заголовок Permissions-Policy",
+      "description": "Заголовок не задан: страница и встроенные фреймы могут использовать мощные возможности браузера (камера, геолокация и др.) без явных ограничений.",
+      "status": "confirmed",
+      "severity": "info",
+      "severity_rationale": "Информационное замечание по hardening. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Permissions-Policy в ответе отсутствует",
+      "recommendation": "Добавить Permissions-Policy, отключив неиспользуемые возможности (например, camera=(), microphone=(), geolocation=()).",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
+    },
+    {
+      "id": "HS-fc2848ddb2",
+      "target_url": "http://127.0.0.1:18081/",
+      "component": "HTTP security headers",
+      "port": 18081,
+      "title": "Отсутствует заголовок Referrer-Policy",
+      "description": "Заголовок не задан: браузер применяет политику по умолчанию, и полный URL страницы может передаваться на сторонние ресурсы.",
+      "status": "confirmed",
+      "severity": "info",
+      "severity_rationale": "Информационное замечание по hardening; влияние зависит от содержимого URL. CVSS не присваивается (нет CVE).",
+      "evidence": "GET http://127.0.0.1:18081/ -\u003e HTTP 200. Content-Type: text/html; заголовок Referrer-Policy в ответе отсутствует",
+      "recommendation": "Добавить Referrer-Policy: strict-origin-when-cross-origin (или no-referrer).",
+      "module": "http_security",
+      "observed_at": "2026-12-12T06:20:00.646455041Z"
+    },
+    {
+      "id": "TCP-bf3f9f09bb",
       "target_url": "http://127.0.0.1:18081/",
       "component": "OpenSSH_8.9p1 (порт 18022/tcp)",
+      "port": 18022,
       "title": "Раскрытие версии сетевой службы в TCP-баннере",
       "description": "Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
       "status": "confirmed",
       "severity": "info",
       "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
-      "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3\"",
+      "evidence": "TCP 127.0.0.1:18022 — сервер прислал баннер: \"SSH-2.0-OpenSSH_8.9p1 Ubuntu\"",
       "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
       "module": "tcp_banner",
-      "observed_at": "2026-12-12T05:07:36.026736951Z"
+      "observed_at": "2026-12-12T06:20:01.245793705Z"
     },
     {
-      "id": "TCP-e634276ab7",
+      "id": "TCP-7c74745bcd",
       "target_url": "http://127.0.0.1:18081/",
       "component": "vsFTPd (порт 18021/tcp)",
+      "port": 18021,
       "title": "Раскрытие версии сетевой службы в TCP-баннере",
       "description": "Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.",
       "status": "confirmed",
       "severity": "info",
       "severity_rationale": "Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).",
-      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 vsFTPd 3.0.5\"",
+      "evidence": "TCP 127.0.0.1:18021 — сервер прислал баннер: \"220 (vsFTPd 3.0.5)\"",
       "recommendation": "Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.",
       "module": "tcp_banner",
-      "observed_at": "2026-12-12T05:07:35.626846945Z"
+      "observed_at": "2026-12-12T06:20:01.645418244Z"
     }
   ],
   "limitations": [
-    "tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью"
+    "tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью",
+    "tls_audit: Порт 443 не входит в AllowedPorts: проверка доступности HTTPS и редиректа HTTP→HTTPS пропущена"
   ],
   "summary_counts": {
-    "info": 2,
-    "low": 3,
-    "medium": 1
+    "info": 4,
+    "low": 6,
+    "medium": 3
   }
 }

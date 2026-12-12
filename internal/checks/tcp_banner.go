@@ -41,6 +41,8 @@ type portOutcome struct {
 	svc      model.ServiceInfo
 	findings []model.Finding
 	note     string
+	// httpSkipped — HTTP-зонд не отправлялся из-за ограничения пути цели на дополнительном порту.
+	httpSkipped bool
 }
 
 func portTimeout(cfg Config) time.Duration {
@@ -82,7 +84,11 @@ func (TCPBanner) Run(ctx context.Context, target model.Target, cfg Config) model
 	wg.Wait()
 
 	var closed, filtered, cancelled []int
+	httpSkipped := false
 	for _, o := range outs {
+		if o.httpSkipped {
+			httpSkipped = true
+		}
 		switch o.state {
 		case "open":
 			res.Services = append(res.Services, o.svc)
@@ -128,6 +134,9 @@ func (TCPBanner) Run(ctx context.Context, target model.Target, cfg Config) model
 		if res.Status == model.CheckOK {
 			res.Status = model.CheckPartial
 		}
+	}
+	if httpSkipped {
+		lims = append(lims, "HTTP-зонд на дополнительных портах пропущен из-за ограничения пути цели")
 	}
 	// Итог по портам — чтобы в отчёте были видны закрытые/не ответившие порты.
 	lims = append(lims, fmt.Sprintf("проверено портов: %d (%s); открыто: %d; закрыто: %d%s; закрытые порты и сам факт открытого порта не являются уязвимостью",
@@ -239,6 +248,14 @@ func probePort(ctx context.Context, target model.Target, cfg Config, port int) p
 			}
 		}
 	}
+	// Если у цели есть непустой путь (не "/"), на дополнительных портах HTTP-зонд "HEAD /"
+	// не отправляется вообще (ни по HTTP, ни поверх TLS): путь цели ограничивает scope.
+	httpAllowed := true
+	if port != target.TargetPort {
+		if u, perr := url.Parse(target.NormalizedURL); perr == nil && u.Path != "" && u.Path != "/" {
+			httpAllowed = false
+		}
+	}
 	hostHeader := target.Host
 	if strings.Contains(hostHeader, ":") {
 		hostHeader = "[" + hostHeader + "]"
@@ -278,7 +295,9 @@ func probePort(ctx context.Context, target model.Target, cfg Config, port int) p
 					basis = "TLS handshake: " + tlsInfo
 					evidence = fmt.Sprintf("TCP %s:%d — выполнен TLS handshake (%s)", target.Host, port, tlsInfo)
 					// HTTP поверх TLS: HEAD для заголовка Server.
-					if body, ok := httpHead(tc, reqPath, hostHeader); ok {
+					if !httpAllowed {
+						o.httpSkipped = true
+					} else if body, ok := httpHead(tc, reqPath, hostHeader); ok {
 						if s, v, srv := parseHTTP(body); s != "" {
 							det.service, det.version = "https", v
 							basis = "HTTPS HEAD " + srv
@@ -293,7 +312,9 @@ func probePort(ctx context.Context, target model.Target, cfg Config, port int) p
 				tc.Close()
 			}
 		}
-		if det.service == "unknown" {
+		if det.service == "unknown" && !httpAllowed {
+			o.httpSkipped = true
+		} else if det.service == "unknown" {
 			if err := cfg.Wait(ctx); err == nil {
 				if c3, derr := dial(ctx, target.Host, port, to); derr == nil {
 					stop3 := context.AfterFunc(ctx, func() { _ = c3.Close() })

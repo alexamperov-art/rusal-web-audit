@@ -71,8 +71,16 @@ func TestBatchIntegration(t *testing.T) {
 	if reports[0].Status != model.TargetOK && reports[0].Status != model.TargetPartial {
 		t.Errorf("weak: %s", reports[0].Status)
 	}
-	if len(reports[0].Findings) == 0 || len(reports[1].Findings) != 0 {
-		t.Errorf("находки: weak=%d strong=%d", len(reports[0].Findings), len(reports[1].Findings))
+	// «Сильный» сервер чист для http_baseline; остальные модули (tls_audit: цель по HTTP, http_security:
+	// нет Referrer-Policy/Permissions-Policy) вправе давать свои находки.
+	strongBaseline := 0
+	for _, f := range reports[1].Findings {
+		if f.Module == "http_baseline" {
+			strongBaseline++
+		}
+	}
+	if len(reports[0].Findings) == 0 || strongBaseline != 0 {
+		t.Errorf("находки: weak=%d strong(http_baseline)=%d", len(reports[0].Findings), strongBaseline)
 	}
 	// http_baseline не смог получить ответ, но tcp_banner отработал (порт закрыт) — graceful degradation: partial.
 	if reports[2].Status != model.TargetPartial || len(reports[2].Limitations) == 0 {
