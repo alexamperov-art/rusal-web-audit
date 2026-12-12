@@ -101,5 +101,7 @@ func DefaultRegistry() *Registry {
 	r.MustRegister(TCPBanner{})
 	r.MustRegister(TLSAudit{})
 	r.MustRegister(HTTPSecurity{})
+	r.MustRegister(AuthAudit{})
+	r.MustRegister(ExposureAudit{})
 	return r
 }

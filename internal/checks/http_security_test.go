@@ -223,13 +223,13 @@ func TestHTTPSecurityCORS(t *testing.T) {
 		{"reflect+credentials", func(o string, h http.Header) {
 			h.Set("Access-Control-Allow-Origin", o)
 			h.Set("Access-Control-Allow-Credentials", "true")
-		}, "отражение произвольного Origin с передачей credentials", model.StatusConfirmed, model.SeverityHigh},
+		}, "тестовый сторонний Origin вместе с Access-Control-Allow-Credentials: true", model.StatusConfirmed, model.SeverityHigh},
 		{"star+credentials", func(o string, h http.Header) {
 			h.Set("Access-Control-Allow-Origin", "*")
 			h.Set("Access-Control-Allow-Credentials", "true")
 		}, "Access-Control-Allow-Origin: * вместе с Allow-Credentials", model.StatusConfirmed, model.SeverityMedium},
 		{"reflect only", func(o string, h http.Header) { h.Set("Access-Control-Allow-Origin", o) },
-			"CORS отражает произвольный Origin", model.StatusPotential, model.SeverityLow},
+			"тестовый сторонний Origin (без credentials)", model.StatusPotential, model.SeverityLow},
 	}
 	for _, c := range cases {
 		srv := httptest.NewServer(corsHandler(c.setup))

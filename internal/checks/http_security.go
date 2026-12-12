@@ -281,6 +281,10 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 	} else {
 		_, _ = io.Copy(io.Discard, io.LimitReader(cr.Body, 16*1024))
 		cr.Body.Close()
+		if cr.StatusCode >= 400 {
+			lim(fmt.Sprintf("CORS-проба вернула статус %d, заголовки не оценивались", cr.StatusCode))
+			goto corsDone
+		}
 		acao := strings.TrimSpace(cr.Header.Get("Access-Control-Allow-Origin"))
 		acac := strings.EqualFold(strings.TrimSpace(cr.Header.Get("Access-Control-Allow-Credentials")), "true")
 		ev := fmt.Sprintf("GET %s с заголовком Origin: %s -> HTTP %d; Access-Control-Allow-Origin: %s; Access-Control-Allow-Credentials: %s",
@@ -288,17 +292,17 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		switch {
 		case acao == corsProbeOrigin && acac:
 			add(model.Finding{
-				Component: "CORS", Title: "Опасная конфигурация CORS: отражение произвольного Origin с передачей credentials",
-				Description: "Сервер отражает любой переданный Origin в Access-Control-Allow-Origin и разрешает credentials: сторонний сайт может читать ответы от имени аутентифицированного пользователя.",
+				Component: "CORS", Title: "CORS: сервер принял тестовый сторонний Origin вместе с Access-Control-Allow-Credentials: true",
+				Description: "Сервер принял тестовый сторонний Origin https://audit-cors-check.invalid: вернул его в Access-Control-Allow-Origin вместе с Access-Control-Allow-Credentials: true (один запрос на проверяемый URL). Браузер в такой конфигурации разрешает странице с этого Origin читать ответ эндпоинта с cookies пользователя. Фактический риск зависит от наличия чувствительных данных и аутентификации на этом эндпоинте.",
 				Status:      model.StatusConfirmed, Severity: model.SeverityHigh,
-				SeverityRationale: "Прямое подтверждение отражения недоверенного Origin с credentials: возможна кража данных пользователя через чужой сайт. CVSS не присваивается (нет CVE).",
+				SeverityRationale: "Наблюдение подтверждено ответом сервера на тестовый Origin. Высокая критичность выставлена для случая, когда эндпоинт отдаёт данные аутентифицированного пользователя; при публичных данных без аутентификации риск ниже. Эксплуатация не выполнялась. CVSS не присваивается (нет CVE).",
 				Evidence:          ev,
 				Recommendation:    "Использовать белый список доверенных Origin; не отражать произвольный Origin; не разрешать credentials для недоверенных источников.",
 			})
 		case acao == "*" && acac:
 			add(model.Finding{
 				Component: "CORS", Title: "Некорректная конфигурация CORS: Access-Control-Allow-Origin: * вместе с Allow-Credentials: true",
-				Description: "Сочетание * и credentials запрещено спецификацией и указывает на ошибку конфигурации; часть серверов/прокси при этом начинает отражать Origin.",
+				Description: "На запрос с тестовым сторонним Origin https://audit-cors-check.invalid сервер вернул Access-Control-Allow-Origin: * вместе с Access-Control-Allow-Credentials: true. Это сочетание запрещено спецификацией и указывает на ошибку конфигурации. Фактический риск зависит от наличия чувствительных данных и аутентификации на этом эндпоинте.",
 				Status:      model.StatusConfirmed, Severity: model.SeverityMedium,
 				SeverityRationale: "Современные браузеры блокируют такое сочетание, но конфигурация ошибочна и может быть небезопасной в других клиентах. CVSS не присваивается (нет CVE).",
 				Evidence:          ev,
@@ -306,8 +310,8 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 			})
 		case acao == corsProbeOrigin:
 			add(model.Finding{
-				Component: "CORS", Title: "CORS отражает произвольный Origin (без credentials)",
-				Description: "Сервер отражает произвольный Origin в Access-Control-Allow-Origin. Без Allow-Credentials это может быть намеренно публичный API; требуется ручная проверка, не содержит ли ответ данных, закрытых для чужих сайтов.",
+				Component: "CORS", Title: "CORS: сервер принял тестовый сторонний Origin (без credentials)",
+				Description: "Сервер вернул тестовый сторонний Origin https://audit-cors-check.invalid в Access-Control-Allow-Origin без Access-Control-Allow-Credentials. Это может быть намеренно публичный API; фактический риск зависит от наличия чувствительных данных на этом эндпоинте, нужна ручная проверка.",
 				Status:      model.StatusPotential, Severity: model.SeverityLow,
 				SeverityRationale: "Отражение Origin без credentials обычно ограничено публичными данными; нужен анализ содержимого. CVSS не присваивается (нет CVE).",
 				Evidence:          ev,
@@ -316,6 +320,7 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		}
 	}
 
+corsDone:
 	// ---- OPTIONS: разрешённые методы (реальных PUT/DELETE не отправляем) ----
 	if or, oerr := do(newClient(insecure, false), http.MethodOptions, finalURL, nil); oerr != nil {
 		if ctx.Err() == nil {
@@ -416,6 +421,9 @@ type setCookie struct {
 	redacted string // значение скрыто
 }
 
+// safeCookieAttrs — стандартные атрибуты Set-Cookie, которые выводятся в Evidence дословно.
+var safeCookieAttrs = map[string]bool{"path": true, "domain": true, "max-age": true, "expires": true, "secure": true, "httponly": true, "samesite": true, "partitioned": true}
+
 // parseSetCookie разбирает заголовок Set-Cookie; значение cookie маскируется. Удаляющие cookie (пустое значение) пропускаются.
 func parseSetCookie(h string) (setCookie, bool) {
 	parts := strings.Split(h, ";")
@@ -444,7 +452,11 @@ func parseSetCookie(h string) (setCookie, bool) {
 				c.sameSite = "default"
 			}
 		}
-		red += "; " + p
+		if safeCookieAttrs[strings.ToLower(strings.TrimSpace(k))] {
+			red += "; " + p
+		} else {
+			red += "; <redacted-attr>" // нестандартный атрибут: ни имя, ни значение в отчёт не попадают
+		}
 	}
 	c.redacted = red
 	return c, true
