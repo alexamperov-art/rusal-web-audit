@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"rusal-web-audit/internal/checks"
+	"rusal-web-audit/internal/cve"
 	"rusal-web-audit/internal/model"
 	"rusal-web-audit/internal/ratelimit"
 )
@@ -24,6 +25,9 @@ type Config struct {
 	UserAgent      string
 	PortFilter     model.PortFilter // попадает в сводный отчёт
 	Logf           func(format string, args ...any)
+	// CVE — настройки стадии cve_lookup (пост-обработка после всех проверок; нулевое значение = выключено).
+	// Онлайн-режим отправляет наружу строго (product, version) — никаких данных о целях.
+	CVE cve.Options
 }
 
 // Жёсткий потолок частоты запросов (требование пользователя, Шаг 4.1): не более 2 запросов в секунду на хост.
@@ -151,6 +155,32 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 	}
 	if len(mods) == 0 {
 		rep.Limitations = append(rep.Limitations, "не зарегистрировано ни одного модуля проверок")
+	}
+	// Стадия cve_lookup: пост-обработка по уже собранным services/находкам (новых запросов к цели не делает).
+	if cfg.CVE.Enabled && ctx.Err() == nil {
+		cstart := time.Now()
+		pre := rep
+		pre.Findings = all
+		cr := cve.Analyze(ctx, pre, cfg.CVE)
+		cres := model.CheckResult{Module: cve.Module, Status: model.CheckOK, Findings: cr.Findings,
+			Services: []model.ServiceInfo{}, DurationMs: time.Since(cstart).Milliseconds()}
+		if cres.Findings == nil {
+			cres.Findings = []model.Finding{}
+		}
+		if cr.Partial {
+			cres.Status = model.CheckPartial
+		}
+		cres.Limitation = strings.Join(cr.Limitations, "; ")
+		rep.ChecksExecuted = append(rep.ChecksExecuted, cve.Module)
+		rep.CheckResults = append(rep.CheckResults, cres)
+		all = append(all, cr.Findings...)
+		for _, l := range cr.Limitations {
+			rep.Limitations = append(rep.Limitations, cve.Module+": "+l)
+		}
+		if cr.Partial {
+			problems++
+		}
+		cfg.logf("[модуль] %s: %s -> %s (находок: %d, %d мс)", target.NormalizedURL, cve.Module, cres.Status, len(cr.Findings), cres.DurationMs)
 	}
 	rep.Findings = DedupSort(all)
 	for _, f := range rep.Findings {
@@ -314,10 +344,17 @@ func mergeFindings(a, b model.Finding) model.Finding {
 		if other.CVSSv31 != nil {
 			m.CVSSv31 = other.CVSSv31
 			m.CVSSSource = other.CVSSSource
+			m.CVSSVector = other.CVSSVector
 		}
 	}
 	if m.CVSSSource == "" {
 		m.CVSSSource = other.CVSSSource
+	}
+	if m.CVSSVector == "" && m.CVSSv31 != nil && other.CVSSv31 != nil && *m.CVSSv31 == *other.CVSSv31 {
+		m.CVSSVector = other.CVSSVector
+	}
+	if m.Category == "" {
+		m.Category = other.Category
 	}
 	if m.Version == "" {
 		m.Version = other.Version

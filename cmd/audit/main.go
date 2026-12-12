@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"rusal-web-audit/internal/checks"
+	"rusal-web-audit/internal/cve"
 	"rusal-web-audit/internal/model"
 	"rusal-web-audit/internal/orchestrator"
 	"rusal-web-audit/internal/report"
@@ -41,6 +42,9 @@ func run(args []string) int {
 		timeoutFlag = fs.Duration("timeout", 10*time.Second, "таймаут одного запроса (таймаут модуля = 3x)")
 		concFlag    = fs.Int("concurrency", 3, "сколько целей сканировать одновременно")
 		listFlag    = fs.Bool("list-checks", false, "показать зарегистрированные модули и выйти")
+		cveFlag     = fs.Bool("cve", true, "стадия cve_lookup: сопоставление найденных (product, version) с CVE и CVSS v3.1 (встроенный оффлайн-каталог; без версии вывод не делается)")
+		cveOnline   = fs.Bool("cve-online", false, "дополнительно запрашивать NVD/OSV.dev; наружу уходит ТОЛЬКО (product, version), никаких URL/IP/доменов целей; при ошибке — откат на оффлайн-каталог")
+		cveCache    = fs.String("cve-cache", "", "файл локального кэша онлайн-ответов CVE (используется только с -cve-online)")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -51,6 +55,8 @@ func run(args []string) int {
 		for _, n := range reg.Names() {
 			fmt.Println("  -", n)
 		}
+		fmt.Println("Стадии пост-обработки:")
+		fmt.Println("  -", cve.Module, "(включена по умолчанию, флаг -cve)")
 		return 0
 	}
 
@@ -115,6 +121,13 @@ func run(args []string) int {
 		Concurrency:    *concFlag,
 		PortFilter:     pf,
 		Logf:           logf,
+		CVE:            cve.Options{Enabled: *cveFlag, Online: *cveFlag && *cveOnline, CachePath: *cveCache},
+	}
+	if *cveOnline && !*cveFlag {
+		logf("предупреждение: -cve-online игнорируется, так как -cve=false")
+	}
+	if *cveCache != "" && !(*cveFlag && *cveOnline) {
+		logf("предупреждение: -cve-cache используется только вместе с -cve-online")
 	}
 	reports, summary := orchestrator.RunBatch(ctx, tl, source, cfg)
 	if ctx.Err() != nil {
