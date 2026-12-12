@@ -1,0 +1,4 @@
+# Пример файла целей: один URL на строку; пустые строки и # игнорируются
+https://example.com
+http://app.example.org:8080/
+https://portal.example.net/login

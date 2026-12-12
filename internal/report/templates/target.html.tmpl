@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Отчёт: {{.Target.NormalizedURL}}</title>
+<style>{{template "style"}}</style>
+</head>
+<body><div class="wrap">
+<h1>Отчёт по цели: {{.Target.NormalizedURL}}</h1>
+<div class="muted">Статус сканирования: <span class="badge {{.Status}}">{{statusT .Status}}</span> · начало {{fmtTime .StartedAt}} · длительность {{.DurationMs}} мс</div>
+
+<h2>Сводка</h2>
+<div class="card badges">
+{{range sevs}}<span class="{{.}}">{{.Label}}: {{count $.SummaryCounts .}}</span>{{end}}
+<div class="kv" style="margin-top:8px">
+<div>Хост</div><div>{{.Target.Host}}</div>
+<div>Порт цели</div><div>{{.Target.TargetPort}}</div>
+<div>Разрешённые порты</div><div>{{ints .Target.AllowedPorts}}</div>
+<div>Выполненные модули</div><div>{{join .ChecksExecuted ", "}}</div>
+</div>
+</div>
+
+<h2>Обнаруженные службы</h2>
+{{if .Services}}
+<table><tr><th>Порт</th><th>Протокол</th><th>Служба</th><th>Версия</th><th>Основание</th><th>Состояние</th></tr>
+{{range .Services}}<tr><td>{{.Port}}</td><td>{{.Protocol}}</td><td>{{.Service}}</td><td>{{ver .Version}}</td><td>{{.Basis}}</td><td>{{.State}}</td></tr>{{end}}
+</table>
+{{else}}<div class="card muted">Службы не обнаружены.</div>{{end}}
+
+<h2>Находки ({{len .Findings}})</h2>
+{{range .Findings}}
+<div class="card">
+<h3><span class="badge {{.Severity}}">{{.Severity.Label}}</span>{{.Title}}</h3>
+<div class="muted">{{.Status.Label}} · модуль {{.Module}} · {{.ID}}</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>{{.Component}}{{if .Version}} {{.Version}}{{end}}</div>
+<div>Описание</div><div>{{.Description}}</div>
+<div>Критичность</div><div>{{.Severity.Label}}. {{.SeverityRationale}}</div>
+{{if .CVE}}<div>CVE</div><div>{{join .CVE ", "}}</div>{{end}}
+<div>CVSS v3.1</div><div>{{cvss .}}</div>
+<div>Свидетельство</div><div><pre>{{.Evidence}}</pre></div>
+<div>Рекомендация</div><div>{{.Recommendation}}</div>
+</div>
+</div>
+{{else}}<div class="card muted">Находок нет.</div>{{end}}
+
+<h2>Ограничения и ошибки</h2>
+{{if .Limitations}}<div class="card"><ul>{{range .Limitations}}<li>{{.}}</li>{{end}}</ul></div>
+{{else}}<div class="card muted">Ограничений не зафиксировано.</div>{{end}}
+
+<h2>Результаты модулей</h2>
+<table><tr><th>Модуль</th><th>Статус</th><th>Находок</th><th>Время, мс</th><th>Примечание</th></tr>
+{{range .CheckResults}}<tr><td>{{.Module}}</td><td>{{.Status}}</td><td>{{len .Findings}}</td><td>{{.DurationMs}}</td><td>{{if .Error}}{{.Error}}{{else}}{{.Limitation}}{{end}}</td></tr>{{end}}
+</table>
+<p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов. Безопасный режим: без эксплуатации, подбора паролей и нагрузки.</p>
+</div></body></html>

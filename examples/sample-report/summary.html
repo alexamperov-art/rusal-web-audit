@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Сводный отчёт сканирования</title>
+<style>
+:root{--bg:#f5f6f8;--fg:#1c2330;--muted:#5d6879;--card:#fff;--line:#dde1e8;--critical:#8b0000;--high:#d93025;--medium:#e8710a;--low:#b59a00;--info:#4a6fa5}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:1100px;margin:0 auto}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}h3{font-size:16px;margin:0 0 6px}
+.muted{color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.badges span,.badge{display:inline-block;padding:2px 9px;border-radius:12px;color:#fff;font-size:12px;font-weight:600;margin:0 6px 4px 0}
+.critical{background:var(--critical)}.high{background:var(--high)}.medium{background:var(--medium)}.low{background:var(--low)}.info{background:var(--info)}
+.ok{background:#1e8e3e}.partial{background:#e8710a}.failed{background:#d93025}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:#eef0f4;font-size:13px}
+code,pre{font-family:Consolas,Menlo,monospace;font-size:13px;background:#f0f2f6;border-radius:4px}
+pre{padding:8px 10px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+code{padding:1px 4px}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:4px 12px;font-size:14px}
+.kv div:nth-child(odd){color:var(--muted)}
+a{color:#1a56c4}
+ul{margin:6px 0 6px 20px;padding:0}
+</style>
+</head>
+<body><div class="wrap">
+<h1>Сводный отчёт сканирования</h1>
+<div class="muted">Источник: t.txt · сформирован 12.12.2026 11:51:57 (UTC&#43;7)</div>
+
+<h2>Общие результаты</h2>
+<div class="card badges">
+<span class="critical">Критическая: 0</span><span class="high">Высокая: 0</span><span class="medium">Средняя: 0</span><span class="low">Низкая: 3</span><span class="info">Информационная: 0</span>
+<div class="kv" style="margin-top:8px">
+<div>Всего целей</div><div>2</div>
+<div>Просканировано</div><div>1</div>
+<div>Не удалось</div><div>1</div>
+<div>Фильтр портов</div><div>url_only — только порт из URL (80/443 по умолчанию)</div>
+</div>
+</div>
+
+<h2>Результаты по сервисам</h2>
+<table><tr><th>URL</th><th>Статус</th><th>Службы</th><th>Критическая</th><th>Высокая</th><th>Средняя</th><th>Низкая</th><th>Информационная</th><th>Отчёт</th></tr>
+<tr>
+<td>http://127.0.0.1:18081/</td>
+<td><span class="badge ok">выполнено</span></td>
+<td>18081/tcp http (BaseHTTP/0.6)<br></td>
+<td>0</td><td>0</td><td>0</td><td>3</td><td>0</td>
+<td><a href="http_127.0.0.1_18081.html">html</a> · <a href="http_127.0.0.1_18081.md">md</a> · <a href="http_127.0.0.1_18081.json">json</a></td>
+</tr><tr>
+<td>http://127.0.0.1:18082/</td>
+<td><span class="badge failed">ошибка</span></td>
+<td>—</td>
+<td>0</td><td>0</td><td>0</td><td>0</td><td>0</td>
+<td><a href="http_127.0.0.1_18082.html">html</a> · <a href="http_127.0.0.1_18082.md">md</a> · <a href="http_127.0.0.1_18082.json">json</a></td>
+</tr>
+</table>
+
+<h2>Приоритеты устранения</h2>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Раскрытие версии ПО в заголовке Server</h3>
+<div class="muted">http://127.0.0.1:18081/ · Подтверждено · BaseHTTP 0.6</div>
+<div style="margin-top:6px"><b>Что сделать:</b> Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует заголовок X-Content-Type-Options</h3>
+<div class="muted">http://127.0.0.1:18081/ · Подтверждено · HTTP security headers</div>
+<div style="margin-top:6px"><b>Что сделать:</b> Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)</h3>
+<div class="muted">http://127.0.0.1:18081/ · Подтверждено · HTTP security headers</div>
+<div style="margin-top:6px"><b>Что сделать:</b> Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors &#39;self&#39;.</div>
+</div>
+
+
+<h2>Ограничения</h2>
+<div class="card"><ul><li>Сканер выполняет только безопасные проверки (без эксплуатации, подбора паролей и нагрузки); отсутствие находки не доказывает отсутствие уязвимости.</li><li>CVSS v3.1 присваивается только находкам с CVE; для конфигурационных нарушений указана критичность с обоснованием.</li><li>Статус «потенциальная уязвимость» означает, что требуется ручная верификация.</li><li>http://127.0.0.1:18082/: цель не просканирована (http_baseline: ошибка — цель недоступна: Get &#34;http://127.0.0.1:18082/&#34;: dial tcp 127.0.0.1:18082: connect: connection refused)</li></ul></div>
+<p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов.</p>
+</div></body></html>

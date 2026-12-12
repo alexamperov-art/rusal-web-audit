@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Отчёт: http://127.0.0.1:18081/</title>
+<style>
+:root{--bg:#f5f6f8;--fg:#1c2330;--muted:#5d6879;--card:#fff;--line:#dde1e8;--critical:#8b0000;--high:#d93025;--medium:#e8710a;--low:#b59a00;--info:#4a6fa5}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:1100px;margin:0 auto}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}h3{font-size:16px;margin:0 0 6px}
+.muted{color:var(--muted);font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin:10px 0}
+.badges span,.badge{display:inline-block;padding:2px 9px;border-radius:12px;color:#fff;font-size:12px;font-weight:600;margin:0 6px 4px 0}
+.critical{background:var(--critical)}.high{background:var(--high)}.medium{background:var(--medium)}.low{background:var(--low)}.info{background:var(--info)}
+.ok{background:#1e8e3e}.partial{background:#e8710a}.failed{background:#d93025}
+table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:14px}
+th{background:#eef0f4;font-size:13px}
+code,pre{font-family:Consolas,Menlo,monospace;font-size:13px;background:#f0f2f6;border-radius:4px}
+pre{padding:8px 10px;white-space:pre-wrap;word-break:break-word;margin:6px 0}
+code{padding:1px 4px}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:4px 12px;font-size:14px}
+.kv div:nth-child(odd){color:var(--muted)}
+a{color:#1a56c4}
+ul{margin:6px 0 6px 20px;padding:0}
+</style>
+</head>
+<body><div class="wrap">
+<h1>Отчёт по цели: http://127.0.0.1:18081/</h1>
+<div class="muted">Статус сканирования: <span class="badge ok">выполнено</span> · начало 12.12.2026 12:07:35 (UTC&#43;7) · длительность 2303 мс</div>
+
+<h2>Сводка</h2>
+<div class="card badges">
+<span class="critical">Критическая: 0</span><span class="high">Высокая: 0</span><span class="medium">Средняя: 1</span><span class="low">Низкая: 3</span><span class="info">Информационная: 2</span>
+<div class="kv" style="margin-top:8px">
+<div>Хост</div><div>127.0.0.1</div>
+<div>Порт цели</div><div>18081</div>
+<div>Разрешённые порты</div><div>18021, 18022, 18081, 18082, 18099</div>
+<div>Выполненные модули</div><div>http_baseline, tcp_banner</div>
+</div>
+</div>
+
+<h2>Обнаруженные службы</h2>
+
+<table><tr><th>Порт</th><th>Протокол</th><th>Служба</th><th>Версия</th><th>Основание</th><th>Состояние</th></tr>
+<tr><td>18021</td><td>tcp</td><td>ftp</td><td>vsFTPd 3.0.5</td><td>TCP banner: 220 vsFTPd 3.0.5</td><td>open</td></tr><tr><td>18022</td><td>tcp</td><td>ssh</td><td>OpenSSH 8.9p1</td><td>TCP banner: SSH-2.0-OpenSSH_8.9p1 Ubuntu-3</td><td>open</td></tr><tr><td>18081</td><td>tcp</td><td>http</td><td>BaseHTTP/0.6</td><td>HTTP-заголовок Server; HTTP HEAD Server header: BaseHTTP/0.6 Python/3.13.5</td><td>open</td></tr><tr><td>18099</td><td>tcp</td><td>unknown</td><td>неизвестна</td><td>TCP connect: порт открыт, баннер не получен; TLS/HTTP-зонды не дали ответа</td><td>open</td></tr>
+</table>
+
+
+<h2>Находки (6)</h2>
+
+<div class="card">
+<h3><span class="badge medium">Средняя</span>Доступен незашифрованный протокол FTP</h3>
+<div class="muted">Подтверждено · модуль tcp_banner · TCP-ca8e59fccb</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>vsFTPd (порт 18021/tcp)</div>
+<div>Описание</div><div>Служба представилась FTP-баннером без TLS. FTP передаёт учётные данные и файлы открытым текстом.</div>
+<div>Критичность</div><div>Средняя. Передача учётных данных и данных без шифрования. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 vsFTPd 3.0.5&#34;</pre></div>
+<div>Рекомендация</div><div>Перейти на SFTP/FTPS либо ограничить доступ к FTP доверенными сетями; отключить анонимный доступ.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Раскрытие версии ПО в заголовке Server</h3>
+<div class="muted">Подтверждено · модуль http_baseline · HB-b6420a7ea2</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>BaseHTTP 0.6</div>
+<div>Описание</div><div>Сервер сообщает точное название и версию компонента, что упрощает подбор известных уязвимостей. Сама по себе версия не означает наличие CVE — сопоставление выполняется отдельным модулем.</div>
+<div>Критичность</div><div>Низкая. Информационная утечка о версии ПО; прямого воздействия нет, CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Server: BaseHTTP/0.6 Python/3.13.5</pre></div>
+<div>Рекомендация</div><div>Скрыть версию: nginx — server_tokens off; IIS — удалить X-Powered-By/X-AspNet-Version (enableVersionHeader=false, customHeaders); Apache — ServerTokens Prod; приложение — отключить заголовок фреймворка.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует заголовок X-Content-Type-Options</h3>
+<div class="muted">Подтверждено · модуль http_baseline · HB-9151ae4589</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers</div>
+<div>Описание</div><div>Без X-Content-Type-Options: nosniff браузер может определять тип содержимого самостоятельно (MIME sniffing).</div>
+<div>Критичность</div><div>Низкая. Ослабляет защиту от XSS через подмену типа содержимого; эксплуатация требует дополнительных условий. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. заголовок X-Content-Type-Options в ответе отсутствует</pre></div>
+<div>Рекомендация</div><div>Добавить заголовок X-Content-Type-Options: nosniff для всех ответов.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge low">Низкая</span>Отсутствует защита от встраивания страницы во фрейм (X-Frame-Options / CSP frame-ancestors)</h3>
+<div class="muted">Подтверждено · модуль http_baseline · HB-bab3c27a10</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>HTTP security headers</div>
+<div>Описание</div><div>HTML-страница может быть встроена на чужой сайт, что допускает атаки типа clickjacking.</div>
+<div>Критичность</div><div>Низкая. Требует действий пользователя и наличия чувствительных действий на странице. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>GET http://127.0.0.1:18081/ -&gt; HTTP 200. Content-Type: text/html; X-Frame-Options и CSP frame-ancestors отсутствуют</pre></div>
+<div>Рекомендация</div><div>Добавить X-Frame-Options: DENY (или SAMEORIGIN) либо Content-Security-Policy: frame-ancestors &#39;self&#39;.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge info">Информационная</span>Раскрытие версии сетевой службы в TCP-баннере</h3>
+<div class="muted">Подтверждено · модуль tcp_banner · TCP-52d49f91d0</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>OpenSSH_8.9p1 (порт 18022/tcp)</div>
+<div>Описание</div><div>Баннер службы ssh содержит точную версию ПО (OpenSSH 8.9p1), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.</div>
+<div>Критичность</div><div>Информационная. Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18022 — сервер прислал баннер: &#34;SSH-2.0-OpenSSH_8.9p1 Ubuntu-3&#34;</pre></div>
+<div>Рекомендация</div><div>Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.</div>
+</div>
+</div>
+
+<div class="card">
+<h3><span class="badge info">Информационная</span>Раскрытие версии сетевой службы в TCP-баннере</h3>
+<div class="muted">Подтверждено · модуль tcp_banner · TCP-e634276ab7</div>
+<div class="kv" style="margin-top:8px">
+<div>Компонент</div><div>vsFTPd (порт 18021/tcp)</div>
+<div>Описание</div><div>Баннер службы ftp содержит точную версию ПО (vsFTPd 3.0.5), что упрощает поиск известных уязвимостей. Наличие версии не означает наличие CVE — сопоставление выполняется отдельно.</div>
+<div>Критичность</div><div>Информационная. Информационная утечка о версии; прямого воздействия нет. CVSS не присваивается (нет CVE).</div>
+
+<div>CVSS v3.1</div><div>не присваивается (нет CVE); критичность — по документированной шкале</div>
+<div>Свидетельство</div><div><pre>TCP 127.0.0.1:18021 — сервер прислал баннер: &#34;220 vsFTPd 3.0.5&#34;</pre></div>
+<div>Рекомендация</div><div>Скрыть или обезличить версию в баннере (например, для SSH — DebianBanner no; для FTP/SMTP — изменить приветствие), при этом своевременно обновлять ПО.</div>
+</div>
+</div>
+
+
+<h2>Ограничения и ошибки</h2>
+<div class="card"><ul><li>tcp_banner: проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</li></ul></div>
+
+
+<h2>Результаты модулей</h2>
+<table><tr><th>Модуль</th><th>Статус</th><th>Находок</th><th>Время, мс</th><th>Примечание</th></tr>
+<tr><td>http_baseline</td><td>ok</td><td>3</td><td>401</td><td></td></tr><tr><td>tcp_banner</td><td>ok</td><td>3</td><td>2303</td><td>проверено портов: 5 (18021,18022,18081,18082,18099); открыто: 4; закрыто: 1; закрытые порты и сам факт открытого порта не являются уязвимостью</td></tr>
+</table>
+<p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов. Безопасный режим: без эксплуатации, подбора паролей и нагрузки.</p>
+</div></body></html>

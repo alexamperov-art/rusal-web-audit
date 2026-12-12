@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Сводный отчёт сканирования</title>
+<style>{{template "style"}}</style>
+</head>
+<body><div class="wrap">
+<h1>Сводный отчёт сканирования</h1>
+<div class="muted">Источник: {{.SourceFile}} · сформирован {{fmtTime .GeneratedAt}}</div>
+
+<h2>Общие результаты</h2>
+<div class="card badges">
+{{range sevs}}<span class="{{.}}">{{.Label}}: {{count $.TotalFindingsBySeverity .}}</span>{{end}}
+<div class="kv" style="margin-top:8px">
+<div>Всего целей</div><div>{{.TotalTargets}}</div>
+<div>Просканировано</div><div>{{.SucceededTargets}}</div>
+<div>Не удалось</div><div>{{.FailedTargets}}</div>
+<div>Фильтр портов</div><div>{{portFilter .PortFilter}}</div>
+</div>
+</div>
+
+<h2>Результаты по сервисам</h2>
+<table><tr><th>URL</th><th>Статус</th><th>Службы</th>{{range sevs}}<th>{{.Label}}</th>{{end}}<th>Отчёт</th></tr>
+{{range .Targets}}<tr>
+<td>{{.URL}}</td>
+<td><span class="badge {{.Status}}">{{statusT .Status}}</span></td>
+<td>{{range .Services}}{{.Port}}/{{.Protocol}} {{.Service}} ({{ver .Version}})<br>{{else}}—{{end}}</td>
+{{$row := .}}{{range sevs}}<td>{{count $row.FindingsBySev .}}</td>{{end}}
+<td><a href="{{.ReportSlug}}.html">html</a> · <a href="{{.ReportSlug}}.md">md</a> · <a href="{{.ReportSlug}}.json">json</a></td>
+</tr>{{end}}
+</table>
+
+<h2>Приоритеты устранения</h2>
+{{range $i, $f := .TopPriorities}}
+<div class="card">
+<h3><span class="badge {{$f.Severity}}">{{$f.Severity.Label}}</span>{{$f.Title}}</h3>
+<div class="muted">{{$f.TargetURL}} · {{$f.Status.Label}} · {{$f.Component}}{{if $f.Version}} {{$f.Version}}{{end}}</div>
+<div style="margin-top:6px"><b>Что сделать:</b> {{$f.Recommendation}}</div>
+</div>
+{{else}}<div class="card muted">Находок, требующих устранения, не выявлено.</div>{{end}}
+
+<h2>Ограничения</h2>
+<div class="card"><ul>{{range .Limitations}}<li>{{.}}</li>{{end}}</ul></div>
+<p class="muted">Отчёт сформирован автоматически детерминированными алгоритмами, без использования облачных ИИ-сервисов.</p>
+</div></body></html>

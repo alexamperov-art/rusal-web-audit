@@ -1,0 +1,103 @@
+// Package checks содержит интерфейс модулей проверок и реестр.
+package checks
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"rusal-web-audit/internal/model"
+	"rusal-web-audit/internal/ratelimit"
+)
+
+// Config — параметры, передаваемые каждому модулю.
+type Config struct {
+	Timeout   time.Duration      // таймаут одного сетевого запроса
+	Limiter   *ratelimit.Limiter // общий лимитер цели; модуль обязан вызывать Wait перед КАЖДЫМ запросом
+	UserAgent string
+	UseNmap   bool // опциональное обогащение tcp_banner через nmap -sV (флаг -nmap)
+}
+
+// Wait — удобная обёртка над лимитером (nil-безопасная).
+func (c Config) Wait(ctx context.Context) error {
+	if c.Limiter == nil {
+		return ctx.Err()
+	}
+	return c.Limiter.Wait(ctx)
+}
+
+// Check — контракт модуля проверки. Модуль НЕ должен эксплуатировать уязвимости, подбирать пароли
+// или создавать нагрузку; все сетевые обращения — только в пределах target.AllowedPorts.
+type Check interface {
+	Name() string
+	Run(ctx context.Context, target model.Target, cfg Config) model.CheckResult
+}
+
+// Registry — реестр модулей (порядок регистрации сохраняется).
+type Registry struct {
+	mu     sync.RWMutex
+	byName map[string]Check
+	order  []string
+}
+
+// NewRegistry создаёт пустой реестр.
+func NewRegistry() *Registry { return &Registry{byName: map[string]Check{}} }
+
+// Register добавляет модуль; дубликат имени — ошибка.
+func (r *Registry) Register(c Check) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := c.Name()
+	if n == "" {
+		return fmt.Errorf("у модуля пустое имя")
+	}
+	if _, ok := r.byName[n]; ok {
+		return fmt.Errorf("модуль %q уже зарегистрирован", n)
+	}
+	r.byName[n] = c
+	r.order = append(r.order, n)
+	return nil
+}
+
+// MustRegister — Register с паникой при ошибке (для init-кода).
+func (r *Registry) MustRegister(c Check) {
+	if err := r.Register(c); err != nil {
+		panic(err)
+	}
+}
+
+// Names возвращает имена модулей в порядке регистрации.
+func (r *Registry) Names() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return append([]string(nil), r.order...)
+}
+
+// All возвращает модули в порядке регистрации.
+func (r *Registry) All() []Check {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Check, 0, len(r.order))
+	for _, n := range r.order {
+		out = append(out, r.byName[n])
+	}
+	return out
+}
+
+// Get возвращает модуль по имени.
+func (r *Registry) Get(name string) (Check, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.byName[name]
+	return c, ok
+}
+
+// DefaultRegistry — реестр со всеми реализованными модулями.
+// Новые модули (tcp_ports, tls, cookies_cors, auth, paths, cve) регистрируются здесь.
+func DefaultRegistry() *Registry {
+	r := NewRegistry()
+	r.MustRegister(HTTPBaseline{})
+	r.MustRegister(TCPBanner{})
+	return r
+}

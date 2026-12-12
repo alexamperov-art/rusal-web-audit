@@ -1,0 +1,35 @@
+{
+  "target": {
+    "raw_url": "http://127.0.0.1:18082/",
+    "normalized_url": "http://127.0.0.1:18082/",
+    "scheme": "http",
+    "host": "127.0.0.1",
+    "target_port": 18082,
+    "allowed_ports": [
+      18082
+    ]
+  },
+  "status": "failed",
+  "started_at": "2026-12-12T04:51:57.567625105Z",
+  "finished_at": "2026-12-12T04:51:57.568055073Z",
+  "duration_ms": 0,
+  "checks_executed": [
+    "http_baseline"
+  ],
+  "check_results": [
+    {
+      "module": "http_baseline",
+      "status": "error",
+      "findings": [],
+      "services": [],
+      "error": "цель недоступна: Get \"http://127.0.0.1:18082/\": dial tcp 127.0.0.1:18082: connect: connection refused",
+      "duration_ms": 0
+    }
+  ],
+  "services": [],
+  "findings": [],
+  "limitations": [
+    "http_baseline: ошибка — цель недоступна: Get \"http://127.0.0.1:18082/\": dial tcp 127.0.0.1:18082: connect: connection refused"
+  ],
+  "summary_counts": {}
+}

@@ -1,0 +1,252 @@
+# HANDOFF — документ для передачи проекта другой ИИ-модели
+
+> Самодостаточный промпт. Скопируй целиком в другую нейросеть вместе с исходниками (или дай ей доступ к каталогу `/workspace/rusal-web-audit`). Язык проекта: Go (только stdlib), документация и тексты отчётов — русский.
+
+## 0. Роль и задача
+
+Ты — Go-разработчик в команде хакатона «Академия ИТ» (Красноярск, 12–13.12.2026), кейс «РУСАЛ-веб-аудит» (от «Сибинфософт»). Стоп-код: **13.12.2026 11:00 (UTC+7)**, сдача в приватный GitVerse. Каркас проекта уже готов и протестирован. Твоя работа — **добавлять модули проверок и UI**, не ломая контракты ниже. Любое изменение сопровождай тестами (`go test ./...` должен оставаться зелёным) и записью в `docs/PROGRESS.md`.
+
+## 1. Суть кейса
+
+Автоматизированный сканер безопасности веб-сервисов: принимает URL → проверяет TCP-порты, сервисы и версии, HTTP/HTTPS и TLS, признаки аутентификации без входа (NTLM/Kerberos/Negotiate), ошибки конфигурации доступа → сопоставляет компоненты с CVE (CVSS v3.1) → формирует отчёт с критичностью, свидетельствами и рекомендациями.
+У команды 10 индивидуальных URL. Стек стендов: React, ASP.NET, Python, IIS, nginx (обратный прокси). Без учёток и исходников.
+
+### Критерии (100 баллов)
+
+| Код | Баллы | Что | Как выиграть |
+|---|---|---|---|
+| Т1 | 30 | Полнота обнаружения | Засчитываются только находки из закрытого чек-листа организаторов **и только с техническим подтверждением** (запрос/ответ, заголовок, баннер) |
+| П1 | 20 | Полезность отчётов | 10 отдельных отчётов + 1 сводный; приоритеты; ограничения (что не проверено и почему) |
+| П2 | 20 | Удобство использования | **Веб-UI = 20 б., CLI/десктоп = максимум 15 б.** Ввод URL, запуск, статус, просмотр отчёта, понятные ошибки |
+| Т4 | 10 | Автоматизация и своя логика | 4 — авто-аудит, 4 — своя логика (не обёртка над nmap/nikto/gobuster), 2 — код + инструкция (README) |
+| П3 | 10 | Презентация и защита | задача, польза, архитектура, демо, ограничения |
+| Т2 | 5 | Достоверность | **−1 балл за каждую уникальную ложную находку** |
+| Т3 | 5 | Критичность и рекомендации | 3 — обоснованная шкала, 2 — рекомендации. Проверяются первые 3 засчитанные находки. **CVSS не выдумывать:** для проблем без CVE — своя задокументированная шкала |
+
+### Красные линии (нарушение = дисквалификация или штраф)
+
+1. **Без атак:** никакой эксплуатации, подбора паролей, обхода аутентификации, DoS/DDoS, изменения данных. Только безопасные GET/HEAD/OPTIONS и TLS-рукопожатия.
+2. **Строгий scope:** только свои 10 URL. Если нет явного разрешения на весь хост — только порт из URL, а не весь хост.
+3. **Без облачных ИИ:** облачные LLM и их API запрещены; только детерминированные алгоритмы (локальные модели — лишь вспомогательно, без платных лицензий).
+4. **Данные не уходят:** URL стендов и результаты не передаются третьим лицам. В NVD/OSV можно слать **только (продукт, версия)** либо использовать локальную базу NVD / БДУ ФСТЭК.
+5. **Публичное демо:** в видео (до 3 мин) не показывать реальные URL стендов.
+
+## 2. Требования команды (уже учтены в каркасе)
+
+1. Загрузка URL из файла (`-targets`): `.txt` — по одному URL на строку, пустые строки и `#`-комментарии игнорируются; `.csv` — колонка `url` или первая колонка. Дедупликация по нормализованному URL, битые строки не валят загрузку (возвращаются как `LoadError` и попадают в «Ограничения» сводки).
+2. Фильтр портов (`-ports`): пусто = `url_only` (только порт из URL или 80/443); иначе `custom` (`"80,443,8080"`, `"8000-8010,443"`), валидация 1..65535, дедуп, максимум 1000 портов. Результат — `Target.AllowedPorts` (**сетевые модули обязаны сканировать только эти порты**).
+3. Сводный отчёт при пакетной загрузке: рядом с отчётами по каждому URL создаются `summary.json`, `summary.md`, `summary.html` (таблица по всем сервисам, разбивка по критичности, топ-приоритеты, ограничения).
+
+## 3. Дерево проекта
+
+```
+rusal-web-audit/
+├── go.mod                              # module rusal-web-audit, go 1.27, без зависимостей
+├── README.md
+├── .gitignore                          # bin/, reports/
+├── cmd/audit/
+│   ├── main.go                         # CLI (флаги, коды возврата, прогресс в stderr)
+│   └── main_test.go
+├── internal/
+│   ├── model/
+│   │   ├── model.go                    # все общие типы (контракты)
+│   │   └── model_test.go
+│   ├── scope/
+│   │   ├── scope.go                    # ParsePortFilter, ParseTarget, SameHost
+│   │   └── scope_test.go
+│   ├── targets/
+│   │   ├── loader.go                   # LoadFromFile (.txt/.csv), LoadError
+│   │   └── loader_test.go
+│   ├── ratelimit/
+│   │   ├── limiter.go                  # New(rps), Wait(ctx)
+│   │   └── limiter_test.go
+│   ├── checks/
+│   │   ├── check.go                    # интерфейс Check, Config, Registry, DefaultRegistry
+│   │   ├── http_baseline.go            # модуль http_baseline
+│   │   ├── http_baseline_test.go
+│   │   ├── tcp_banner.go               # модуль tcp_banner: TCP connect, баннеры, TLS/HTTP-зонды
+│   │   ├── tcp_banner_parse.go         # разбор баннеров, находки tcp_banner
+│   │   ├── nmap.go                     # опциональное обогащение nmap -sV, разбор XML
+│   │   └── tcp_banner_test.go
+│   ├── orchestrator/
+│   │   ├── orchestrator.go             # RunTarget, RunBatch, BuildSummary, DedupSort
+│   │   └── orchestrator_test.go        # интеграционные тесты (httptest)
+│   └── report/
+│       ├── report.go                   # WriteTarget, WriteSummary, Markdown-рендер
+│       ├── report_test.go
+│       └── templates/{common,target.html,summary.html}.tmpl   # go:embed, html/template
+├── examples/
+│   ├── targets.txt
+│   ├── targets.csv
+│   ├── sample-report/                  # реальный пример вывода (можно удалить)
+│   └── sample-report-tcp/              # пример с tcp_banner и -ports
+└── docs/
+    ├── HANDOFF.md                      # этот файл
+    └── PROGRESS.md                     # журнал работ
+```
+
+## 4. Контракты (не ломать!)
+
+### 4.1. `internal/model`
+
+```go
+type Severity string // "critical" | "high" | "medium" | "low" | "info"; методы Weight() int (5..1), Valid(), Label() (рус.)
+type FindingStatus string // "confirmed" | "potential" | "info" | "not_checked"; Label()
+
+type Finding struct {
+    ID                string        // model.MakeID("PREFIX", target, component, title) — стабильный
+    TargetURL         string        // Target.NormalizedURL
+    Component         string        // nginx / IIS / ASP.NET / "HTTP security headers" ...
+    Version           string
+    Title             string
+    Description       string
+    Status            FindingStatus
+    Severity          Severity
+    SeverityRationale string        // ОБЯЗАТЕЛЬНО: почему такая критичность (Т3)
+    CVE               []string
+    CVSSv31           *float64      // ТОЛЬКО при наличии CVE; иначе nil
+    CVSSSource        string        // "NVD" / "БДУ ФСТЭК" ...
+    Evidence          string        // запрос + фрагмент ответа/баннер (без свидетельства находки быть не должно)
+    Recommendation    string
+    Module            string
+    ObservedAt        time.Time
+}
+
+type PortFilter struct { Mode string /* "url_only"|"custom" */; Ports []int; Raw string }
+type Target struct { RawURL, NormalizedURL, Scheme, Host string; TargetPort int; AllowedPorts []int } // Slug() — имя файла отчёта
+type ServiceInfo struct { Port int; Protocol, Service, Version, Basis, State string }
+type CheckResult struct { Module, Status string /* ok|partial|error|skipped */; Findings []Finding; Services []ServiceInfo; Limitation, Error string; DurationMs int64 }
+type TargetReport struct { Target; Status /* ok|partial|failed */; StartedAt, FinishedAt; DurationMs; ChecksExecuted []string; CheckResults []CheckResult; Services []ServiceInfo; Findings []Finding; Limitations []string; SummaryCounts map[Severity]int }
+type TargetSummaryRow struct { URL, Host string; Port int; Status, ReportSlug string; FindingsBySev map[Severity]int; TotalFindings int; Services []ServiceInfo; DurationMs int64; Limitations []string; Error string }
+type SummaryReport struct { GeneratedAt; SourceFile; PortFilter; TotalTargets, SucceededTargets, FailedTargets int; TotalFindingsBySeverity map[Severity]int; Targets []TargetSummaryRow; TopPriorities []Finding; Limitations []string }
+```
+
+Полные определения и JSON-теги — в `internal/model/model.go` (JSON-имена в snake_case).
+**Расширение, согласованное с PDF-планом:** в `Finding` можно добавить поле `CVSSVector string` (`json:"cvss_vector,omitempty"`) — только при наличии CVE.
+
+### 4.2. `internal/checks`
+
+```go
+type Config struct { Timeout time.Duration; Limiter *ratelimit.Limiter; UserAgent string; UseNmap bool }
+func (c Config) Wait(ctx context.Context) error // вызывать ПЕРЕД КАЖДЫМ сетевым запросом
+
+type Check interface {
+    Name() string
+    Run(ctx context.Context, target model.Target, cfg Config) model.CheckResult
+}
+func NewRegistry() *Registry; (*Registry).Register(Check) error; MustRegister; Names(); All(); Get(name)
+func DefaultRegistry() *Registry // сюда добавлять новые модули: r.MustRegister(NewModule{})
+```
+
+Правила модуля: уважать `ctx`; `cfg.Wait(ctx)` перед каждым запросом; не паниковать (но паника будет перехвачена оркестратором); при частичных данных — `Status: partial` + `Limitation`; при неудаче — `Status: error` + `Error`; если проверку нельзя выполнить (например, нет разрешения на порт) — `skipped` + `Limitation`, а при необходимости находка со статусом `not_checked`. Не-nil слайсы в результате желательны. Заполнять `TargetURL`, `Module`, `ObservedAt`, `ID`.
+
+### 4.3. `internal/scope`
+
+```go
+func ParsePortFilter(spec string) (model.PortFilter, error)
+func ParseTarget(rawURL string, pf model.PortFilter) (model.Target, error) // http/https, нормализация, AllowedPorts
+func SameHost(base, next *url.URL) bool // только сравнение хоста; для редиректов НЕ использовать
+func AllowRedirect(target model.Target, next *url.URL) bool // политика редиректов (Шаг 2.5)
+const MaxPorts = 1000
+```
+
+AllowedPorts: `url_only` → `[порт цели]`; `custom` → фильтр ∪ {порт цели}. Любой модуль, лезущий на порт вне `AllowedPorts`, нарушает красную линию №2. Любые редиректы — только через `scope.AllowRedirect`: тот же хост (без учёта регистра), схема http/https, эффективный порт (включая 80/443 по умолчанию) ∈ `target.AllowedPorts`, путь внутри префикса пути цели (граница сегмента, `path.Clean`; защита общего прокси `/team-03` ≠ `/team-04`). Каждый редирект ждёт слот rate limiter (`cfg.Wait`).
+
+### 4.4. `internal/orchestrator`
+
+```go
+type Config struct { Registry *checks.Registry; RequestTimeout, ModuleTimeout time.Duration; RPS float64; Concurrency int; UserAgent string; PortFilter model.PortFilter; Logf func(string, ...any) }
+func RunTarget(ctx, target model.Target, cfg Config) model.TargetReport
+func RunBatch(ctx, targets []model.Target, sourceFile string, cfg Config) ([]model.TargetReport, model.SummaryReport)
+func BuildSummary(reports, sourceFile, pf) model.SummaryReport
+func DedupSort(in []model.Finding) []model.Finding // ключ (TargetURL, Component, Title); при дубле находки сливаются: Evidence и Module объединяются (без повторов), берётся более строгий Status (confirmed>potential>info>not_checked), более высокая Severity, CVE/CVSS сохраняются
+```
+
+Поведение: модули одной цели идут параллельно; **один общий rate limiter на хост (`target.Host`, в `RunBatch` — на все цели и модули хоста)**; таймаут модуля (по умолчанию 3×RequestTimeout) принудительный; recover от паник; ошибки модулей → `Limitations` и статус цели `partial` (`failed`, если ни один модуль не дал ok/partial). TopPriorities — до 20 находок (не info; confirmed/potential), по убыванию критичности.
+
+### 4.5. `internal/report`
+
+```go
+func WriteTarget(dir string, tr model.TargetReport) ([]string, error)  // <slug>.json|md|html
+func WriteSummary(dir string, s model.SummaryReport) ([]string, error) // summary.json|md|html
+func TargetMarkdown(tr) string; func SummaryMarkdown(s) string
+```
+
+HTML — самодостаточный (inline CSS, без внешних ресурсов), шаблоны в `templates/` (go:embed). Время в отчётах — UTC+7. Сводка ссылается на отчёты цели относительными ссылками `<slug>.html/.md/.json`.
+
+### 4.6. CLI (`./bin/audit`)
+
+| Флаг | По умолчанию |
+|---|---|
+| `-url` | — (ровно один из `-url`/`-targets`) |
+| `-targets` | — (.txt/.csv) |
+| `-ports` | "" (url_only) |
+| `-out` | `./reports` |
+| `-rps` | 5 (на цель; 0 = без лимита) |
+| `-timeout` | 10s (на запрос; модуль = 3×) |
+| `-concurrency` | 3 (целей одновременно) |
+| `-nmap` | выкл. — обогащение tcp_banner через nmap -sV |
+| `-list-checks` | — |
+
+Коды возврата: 0 ок · 1 внутренняя ошибка · 2 неверные аргументы · 3 ошибка загрузки целей · 4 ни одна цель не просканирована · 5 часть целей не просканирована · 130 прервано.
+Прогресс пишется в **stderr**, итоговая строка — в stdout. Сводка создаётся только при `-targets`.
+
+### 4.7. Форматы отчётов
+
+- `<slug>.json` — сериализованный `model.TargetReport`; `summary.json` — `model.SummaryReport`. Slug: `<scheme>_<host>_<port>[_<sha1[:8]>]` (хеш добавляется, если в URL есть путь/запрос).
+- MD/HTML цели: сводка по критичности → службы → находки (критичность + обоснование, статус, компонент/версия, CVE и CVSS или «не присваивается (нет CVE)», свидетельство, рекомендация) → ограничения → результаты модулей.
+- MD/HTML сводки: общие результаты и фильтр портов → таблица по сервисам (статус, службы, счётчики по критичности, ссылки) → приоритеты устранения → ограничения.
+
+## 5. Что реализовано и проверено
+
+- ✅ scope (парсинг URL/портов, SameHost), загрузчик .txt/.csv, rate limiter, реестр модулей, оркестратор (параллелизм, таймауты, recover, дедуп, сортировка), отчёты JSON/MD/HTML + сводка, CLI.
+- ✅ Модуль `http_baseline`: GET без выхода за хост (SameHost); раскрытие версий в `Server`, `X-Powered-By`, `X-AspNet-Version`, `X-AspNetMvc-Version` (с версией → low/confirmed; без версии → info); отсутствие `X-Content-Type-Options` (low), защиты от фрейминга (только для text/html; X-Frame-Options **или** CSP frame-ancestors; low), `Strict-Transport-Security` (только для итогового HTTPS; medium). Для 3xx проверка заголовков пропускается (Limitation). При ошибке сертификата — повторный GET без проверки только ради заголовков, статус `partial`.
+- ✅ `tcp_banner` (раздел 3.2): TCP connect строго по `AllowedPorts`, пассивный баннер → TLS handshake → `HEAD /`, определение службы/версии с основанием, `unknown` при недостатке сведений, открытый порт не считается уязвимостью, находки: Telnet (confirmed, medium; признак — IAC-согласование), FTP (**potential**, medium: обнаружен FTP, поддержка FTPS пассивным баннером не подтверждена) и раскрытия версии не-HTTP службы (info), опциональный `nmap -sV` за `-nmap` с graceful fallback.
+- ✅ Службы разных модулей на одном порту объединяются; версия `unknown` выводится как «неизвестна».
+- ✅ 55 тестов верхнего уровня + подтесты (go test -v -race ./... — все PASS): scope, targets, ratelimit, checks, model, report, оркестратор (пакет из 3 целей с недоступной, graceful degradation: паника/зависший модуль/дедуп), e2e CLI.
+- ❌ Не реализовано: всё из раздела 6, кроме пункта 1 (`tcp_banner`).
+
+- ✅ **Шаг 2.5 (исправления по независимому ревью и аудиту кода)** — см. docs/PROGRESS.md: политика редиректов AllowRedirect, HEAD с путём цели и корректным Host, FTP → potential, nmap с бюджетом времени и без потери результатов, слияние дублей, общий лимитер на хост, Server без версии → unknown, нет header-находок на ответах ≥400, экранирование ~~~ в Markdown, пересчёт счётчика закрытых портов после nmap.
+
+## 6. Следующие шаги (в порядке приоритета)
+
+Общие требования к каждому модулю против ложных срабатываний (**Т2: −1 балл за каждую ложную находку**):
+- нет технического свидетельства → нет находки (максимум `not_checked`/Limitation);
+- не угадывать версии; версия неизвестна → статус `potential` либо вообще не находка;
+- `confirmed` — только прямое наблюдение (заголовок, баннер, ответ сервера); `potential` — косвенный признак (совпадение версии с CVE без подтверждения конфигурации);
+- CVSS — только при CVE, с вектором и источником; иначе `nil` + `SeverityRationale`;
+- каждая находка: Evidence (запрос + фрагмент ответа), Recommendation, SeverityRationale;
+- для каждого модуля тест на `httptest` с «чистым» сервером, на котором **ложных находок быть не должно**.
+
+| # | Модуль / файл | Что делает | Особые требования |
+|---|---|---|---|
+| 1 | ✅ **РЕАЛИЗОВАНО как `tcp_banner`** (`internal/checks/tcp_banner.go`, `tcp_banner_parse.go`, `nmap.go`) | `net.DialTimeout` по `target.AllowedPorts`, граб баннера (для HTTP — HEAD/GET, для остальных — read с таймаутом), `ServiceInfo` (state open/closed/filtered, Basis = «баннер»/«ответ HTTP»). Опционально `nmap -sV -oX -` с парсингом XML, **если nmap есть в PATH** (иначе Limitation) | Строго AllowedPorts; не больше rate limit; не слать нестандартных пейлоадов; nmap — только обогащение, своя логика обязательна (Т4) |
+| 2 | `internal/checks/tls.go` (`tls`) | `crypto/tls`: поддерживаемые версии TLS 1.0–1.3 (по одному рукопожатию на версию), слабые шифры (RC4/3DES/CBC-only — по списку suite), сертификат: срок, CN/SAN vs host, самоподписанный, цепочка, длина ключа; редирект HTTP→HTTPS (`SameHost`) | Только рукопожатия; для не-HTTPS цели — `skipped`; версии TLS 1.0/1.1 — только если рукопожатие реально прошло; Go 1.27 может не уметь старые suites — фиксировать Limitation, а не молчать |
+| 3 | `internal/checks/cookies_cors.go` | Set-Cookie: `Secure` (на HTTPS), `HttpOnly`, `SameSite`; CORS: `Access-Control-Allow-Origin: *` вместе с `Allow-Credentials: true` или отражение произвольного `Origin` (один запрос с `Origin: https://audit.invalid`); методы через `OPTIONS` (`Allow`): TRACE/PUT/DELETE; Referrer-Policy / Permissions-Policy / CSP | Cookies: не считать «сессионными» без признаков (имя, значение); флаг для не-чувствительных cookie — `low`/info; CORS: `*` без credentials — не уязвимость высокой критичности |
+| 4 | `internal/checks/auth.go` | `WWW-Authenticate`: NTLM/Negotiate/Basic; Basic по HTTP (без TLS) — confirmed; NTLM-challenge: безопасный запрос `Authorization: NTLM <Type1>` без учётных данных → разбор Type2 (NetBIOS/DNS-имя домена и хоста) — **без логина и подбора** | Это не «обход аутентификации»: отправляется только пустой Type1; если сомневаешься — ограничься заголовком |
+| 5 | `internal/checks/paths.go` | Небольшой фиксированный словарь (≤ 25 путей): `/robots.txt`, `/sitemap.xml`, `/swagger`, `/swagger/index.html`, `/openapi.json`, `/.git/HEAD`, `/.env`, `/metrics`, `/actuator`, `/server-status`, `/trace.axd`, `/elmah.axd`, directory listing, `*.js.map` (из ссылок на JS на главной), debug/stack-trace на заведомо несуществующем пути | **Защита от soft-404 у React SPA:** сначала запросить заведомо случайный путь (`/zz-<random>`) и запомнить «отпечаток» (статус, длина, хеш тела, Content-Type); путь засчитывается, только если ответ **отличается** от отпечатка И содержимое соответствует ожидаемому (`.git/HEAD` начинается с `ref:`; `.env` содержит `KEY=`; swagger — JSON с `openapi`/`swagger`; не HTML-оболочка SPA). Никакого брутфорса, без рекурсии, не читать секреты целиком — в Evidence максимум первые ~200 символов, значения маскировать |
+| 6 | `internal/fingerprint/` + `internal/checks/cve.go` | Извлечение (продукт, версия) из Server/X-Powered-By/X-AspNet-Version/баннеров/HTML (`<meta generator>`, версии JS-библиотек), нормализация в CPE; матч с локальной базой CVE (`data/cve/*.json`, срез NVD/БДУ ФСТЭК, `go:embed` или файл) по диапазонам версий; CVSS v3.1: балл + вектор + источник | **Никакой отправки URL наружу**; онлайн (NVD/OSV) — только (продукт, версия). Совпадение только по версии → `potential`; версия не определена → не искать. Проверить поддержанные/«backported» версии (дистрибутивные пакеты) → `potential` + Limitation. Severity по CVSS: ≥9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low |
+| 7 | `internal/web/` + `cmd/audit` (флаг `-serve :8080`) | **Встроенный Web UI через `go:embed`** (`internal/web/static/*`): ввод URL / загрузка файла целей, поле фильтра портов, запуск, статус по целям и модулям (polling `/api/jobs/{id}`), просмотр отчётов (отдача сгенерированных HTML/MD/JSON), понятные ошибки, история запусков | Это +5 баллов по П2; слушать по умолчанию только `127.0.0.1`; использовать существующие `orchestrator.RunBatch` и `report.*`, не дублировать логику |
+| 8 | Чистка (Т2) | Прогон по 10 стендам, ручная вычитка каждой находки, удаление/понижение сомнительных; фиксация в Limitations того, что не проверено | Лучше пропустить находку, чем выдать ложную |
+| 9 | Сдача | README (раздел 6.2 правил: шкала критичности, ограничения, лицензии, использованные ИИ-инструменты), `docs/` архитектура 1–2 стр., видео ≤ 3 мин (без реальных URL), презентация | Скриншоты/видео — с замаскированными URL |
+
+Шкала критичности для конфигурационных нарушений (без CVE) — зафиксировать в README: critical — прямая компрометация без условий; high — серьёзная утечка/обход (например, открытый `.env` с секретами); medium — ослабляет защиту трафика/сессий (нет HSTS, TLS 1.0/1.1, cookie без Secure на HTTPS); low — hardening (нет nosniff/XFO, версия в заголовке); info — наблюдение.
+
+## 7. Как проверять
+
+```bash
+cd /workspace/rusal-web-audit
+gofmt -l . && go vet ./... && go test -race -count=1 ./...
+go build -o bin/audit ./cmd/audit
+./bin/audit -list-checks
+./bin/audit -targets examples/targets.txt -ports "80,443" -out /tmp/reports   # пакетный режим + summary
+```
+
+Сканировать можно только собственные стенды/локальные `httptest`-серверы. Примеры хостов в `examples/` — заглушки (example.*).
+
+## 8. Стиль и ограничения реализации
+
+- Только стандартная библиотека Go (зависимость допустима лишь при веской причине и подходящей лицензии — указать в README).
+- Русский язык в сообщениях, находках и отчётах; технические идентификаторы (имена заголовков) — как есть.
+- Не добавлять облачных вызовов; не логировать секреты; не следовать редиректам на чужие хосты.
+- Новые модули — отдельный файл в `internal/checks/` + регистрация в `DefaultRegistry()` + тесты (в т.ч. отрицательные: «чистый» сервер → 0 находок).
