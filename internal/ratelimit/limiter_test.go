@@ -7,7 +7,7 @@ import (
 )
 
 func TestLimiterSpacing(t *testing.T) {
-	l := New(50) // 20 мс между слотами
+	l := NewForTest(50) // 20 мс между слотами
 	start := time.Now()
 	for i := 0; i < 5; i++ {
 		if err := l.Wait(context.Background()); err != nil {
@@ -24,7 +24,7 @@ func TestLimiterUnlimitedAndNil(t *testing.T) {
 	if err := nl.Wait(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := New(0).Wait(context.Background()); err != nil {
+	if err := NewForTest(0).Wait(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -43,7 +43,7 @@ func TestLimiterContextCancel(t *testing.T) {
 	}
 	cctx, c2 := context.WithCancel(context.Background())
 	c2()
-	if err := New(0).Wait(cctx); err == nil {
+	if err := NewForTest(0).Wait(cctx); err == nil {
 		t.Error("отменённый контекст должен давать ошибку")
 	}
 }

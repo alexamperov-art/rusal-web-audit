@@ -30,6 +30,11 @@ type DiffFinding struct {
 	CVSS         *float64 `json:"cvss_v31,omitempty"`
 	Evidence     string   `json:"evidence,omitempty"`
 	Recommend    string   `json:"recommendation,omitempty"`
+	// Для changed: что было в base (пусто, если поле не менялось).
+	BaseVersion string `json:"base_version,omitempty"`
+	BaseTitle   string `json:"base_title,omitempty"`
+	// Для unverified: почему нельзя утверждать, что находка исправлена.
+	Reason string `json:"reason,omitempty"`
 }
 
 // DiffTarget — изменения по одной цели.
@@ -37,7 +42,9 @@ type DiffTarget struct {
 	URL        string        `json:"url"`
 	State      string        `json:"state"` // added | removed | common
 	New        []DiffFinding `json:"new"`
-	Resolved   []DiffFinding `json:"resolved"`
+	Resolved   []DiffFinding `json:"resolved"`   // исправлено: в head модуль отработал (ok), порт проверялся, находки нет
+	Unverified []DiffFinding `json:"unverified"` // не перепроверено: в head нет отчёта / модуль не запускался или не завершился ok / порт не проверялся
+	Changed    []DiffFinding `json:"changed"`    // тот же ключ, но изменились критичность, версия или заголовок
 	Unchanged  []DiffFinding `json:"unchanged"`
 	BaseStatus string        `json:"base_status,omitempty"`
 	HeadStatus string        `json:"head_status,omitempty"`
@@ -61,6 +68,9 @@ type DiffResult struct {
 	NewTotal        int            `json:"new_total"`
 	ResolvedTotal   int            `json:"resolved_total"`
 	UnchangedTotal  int            `json:"unchanged_total"`
+	UnverifiedTotal int            `json:"unverified_total"`
+	ChangedTotal    int            `json:"changed_total"`
+	UnverBySeverity map[string]int `json:"unverified_by_severity"`
 	BaseBySeverity  map[string]int `json:"base_by_severity"`
 	HeadBySeverity  map[string]int `json:"head_by_severity"`
 	DeltaBySeverity map[string]int `json:"delta_by_severity"` // head − base
@@ -78,9 +88,14 @@ type diffError struct {
 
 func (e *diffError) Error() string { return e.Msg }
 
-// findingKey — стабильный ключ находки: ID + модуль + порт + заголовок.
+// findingKey — стабильный ключ находки: модуль + ID + порт (для CVE — модуль + ID). Заголовок, версия и критичность в ключ НЕ входят
+// (они меняются при обновлении каталога/версии, но это та же проблема) — их изменение показывается как «changed».
 func findingKey(f model.Finding) string {
-	return fmt.Sprintf("%s|%s|%d|%s", f.ID, f.Module, f.Port, f.Title)
+	if f.Module == "cve_lookup" {
+		// ID CVE-находки уже детерминирован по (цель, продукт, версия, CVE); порт — «основной» порт группы и может меняться
+		return "cve_lookup|" + f.ID
+	}
+	return fmt.Sprintf("%s|%s|%d", f.Module, f.ID, f.Port)
 }
 
 func toDiff(f model.Finding) DiffFinding {
@@ -92,8 +107,20 @@ func toDiff(f model.Finding) DiffFinding {
 func dedupFindings(in []model.Finding) ([]string, map[string]model.Finding) {
 	order := []string{}
 	byKey := map[string]model.Finding{}
+	// Если под одним ключом лежат разные по смыслу находки (разные заголовки), различаем их заголовком — иначе они слиплись бы.
+	titles := map[string]map[string]bool{}
 	for _, f := range in {
 		k := findingKey(f)
+		if titles[k] == nil {
+			titles[k] = map[string]bool{}
+		}
+		titles[k][f.Title] = true
+	}
+	for _, f := range in {
+		k := findingKey(f)
+		if len(titles[k]) > 1 && f.Module != "cve_lookup" {
+			k += "|" + f.Title
+		}
 		if old, ok := byKey[k]; ok {
 			if f.Severity.Weight() > old.Severity.Weight() {
 				byKey[k] = f
@@ -161,7 +188,7 @@ func (m *RunManager) Diff(baseID, headID string) (*DiffResult, error) {
 	}
 	res := &DiffResult{AddedTargets: []string{}, RemovedTargets: []string{}, CommonTargets: []string{}, Targets: []DiffTarget{},
 		BaseBySeverity: map[string]int{}, HeadBySeverity: map[string]int{}, DeltaBySeverity: map[string]int{},
-		NewBySeverity: map[string]int{}, ResBySeverity: map[string]int{}}
+		NewBySeverity: map[string]int{}, ResBySeverity: map[string]int{}, UnverBySeverity: map[string]int{}}
 	var warns []string
 	base, err := m.loadForDiff(baseID, &warns)
 	if err != nil {
@@ -184,7 +211,7 @@ func (m *RunManager) Diff(baseID, headID string) (*DiffResult, error) {
 	for _, u := range all {
 		_, inB := base.status[u]
 		_, inH := head.status[u]
-		dt := DiffTarget{URL: u, New: []DiffFinding{}, Resolved: []DiffFinding{}, Unchanged: []DiffFinding{},
+		dt := DiffTarget{URL: u, New: []DiffFinding{}, Resolved: []DiffFinding{}, Unverified: []DiffFinding{}, Changed: []DiffFinding{}, Unchanged: []DiffFinding{},
 			BaseStatus: base.status[u], HeadStatus: head.status[u]}
 		switch {
 		case inB && inH:
@@ -216,10 +243,24 @@ func (m *RunManager) Diff(baseID, headID string) (*DiffResult, error) {
 			f := hMap[k]
 			if old, ok := bMap[k]; ok {
 				d := toDiff(f)
+				changed := false
 				if old.Severity != f.Severity {
 					d.BaseSeverity = string(old.Severity)
+					changed = true
 				}
-				dt.Unchanged = append(dt.Unchanged, d)
+				if old.Version != f.Version {
+					d.BaseVersion = old.Version
+					changed = true
+				}
+				if old.Title != f.Title {
+					d.BaseTitle = old.Title
+					changed = true
+				}
+				if changed {
+					dt.Changed = append(dt.Changed, d)
+				} else {
+					dt.Unchanged = append(dt.Unchanged, d)
+				}
 			} else {
 				dt.New = append(dt.New, toDiff(f))
 				res.NewBySeverity[string(f.Severity)]++
@@ -227,13 +268,23 @@ func (m *RunManager) Diff(baseID, headID string) (*DiffResult, error) {
 		}
 		for _, k := range bOrder {
 			if _, ok := hMap[k]; !ok {
-				dt.Resolved = append(dt.Resolved, toDiff(bMap[k]))
-				res.ResBySeverity[string(bMap[k].Severity)]++
+				bfd := bMap[k]
+				if reason := headNotVerified(head.targets[u], dt.State, bfd); reason != "" {
+					d := toDiff(bfd)
+					d.Reason = reason
+					dt.Unverified = append(dt.Unverified, d)
+					res.UnverBySeverity[string(bfd.Severity)]++
+				} else {
+					dt.Resolved = append(dt.Resolved, toDiff(bfd))
+					res.ResBySeverity[string(bfd.Severity)]++
+				}
 			}
 		}
 		res.NewTotal += len(dt.New)
 		res.ResolvedTotal += len(dt.Resolved)
 		res.UnchangedTotal += len(dt.Unchanged)
+		res.UnverifiedTotal += len(dt.Unverified)
+		res.ChangedTotal += len(dt.Changed)
 		res.Targets = append(res.Targets, dt)
 	}
 	for _, s := range model.AllSeverities {
@@ -243,10 +294,54 @@ func (m *RunManager) Diff(baseID, headID string) (*DiffResult, error) {
 		res.HeadBySeverity[k] += 0
 		res.NewBySeverity[k] += 0
 		res.ResBySeverity[k] += 0
+		res.UnverBySeverity[k] += 0
 		res.DeltaBySeverity[k] = res.HeadBySeverity[k] - res.BaseBySeverity[k]
 	}
 	res.Warnings = warns
 	return res, nil
+}
+
+// headNotVerified: пустая строка — отсутствие находки в head доказано (можно считать исправленной);
+// иначе — причина, по которой утверждать «исправлено» нельзя.
+func headNotVerified(head *model.TargetReport, state string, f model.Finding) string {
+	if state == "removed" {
+		return "цель отсутствует в head-запуске"
+	}
+	if head == nil {
+		return "отчёт цели в head отсутствует или не читается"
+	}
+	if head.Status == model.TargetFailed {
+		return "цель в head завершилась со статусом failed"
+	}
+	var cr *model.CheckResult
+	for i := range head.CheckResults {
+		if head.CheckResults[i].Module == f.Module {
+			cr = &head.CheckResults[i]
+			break
+		}
+	}
+	if cr == nil {
+		return "модуль " + f.Module + " не запускался в head"
+	}
+	if cr.Status != model.CheckOK {
+		return "модуль " + f.Module + " в head завершился со статусом " + cr.Status
+	}
+	if f.Module == "cve_lookup" && head.Status != model.TargetOK {
+		return "CVE зависят от версий из других модулей, а в head статус цели " + head.Status
+	}
+	if f.Port != 0 && len(head.Target.AllowedPorts) > 0 {
+		found := false
+		for _, p := range head.Target.AllowedPorts {
+			if p == f.Port {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Sprintf("порт %d не проверялся в head", f.Port)
+		}
+	}
+	return ""
 }
 
 func (s *server) handleDiff(w http.ResponseWriter, r *http.Request) {

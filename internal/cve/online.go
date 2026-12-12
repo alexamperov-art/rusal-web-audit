@@ -290,7 +290,7 @@ func (c *onlineClient) lookup(ctx context.Context, product string, v Version) ([
 var errPrerelease = errors.New("пре-релизная версия: точная нормализация для NVD/OSV невозможна")
 
 func (c *onlineClient) cached(ctx context.Context, src, product string, v Version, fetch func() ([]Entry, []string, error)) ([]Entry, []string, error) {
-	key := src + "|" + product + "|" + v.String()
+	key := "v2|" + src + "|" + product + "|" + v.String() // v2: в кэше сохраняются и CVE без оценки CVSS v3.1
 	if it, ok := c.cache.get(key, c.o.CacheTTL); ok {
 		return it.Entries, it.Notes, nil
 	}
@@ -357,8 +357,23 @@ func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]En
 	var out []Entry
 	for _, vu := range resp.Vulnerabilities {
 		id := strings.ToUpper(strings.TrimSpace(vu.Cve.ID))
-		if !cveIDRe.MatchString(id) || len(vu.Cve.Metrics.V31) == 0 {
-			continue // нет CVSS v3.1 — не выдумываем оценку
+		if !cveIDRe.MatchString(id) {
+			continue
+		}
+		desc := ""
+		for _, d := range vu.Cve.Descriptions {
+			if d.Lang == "en" {
+				desc = clip(d.Value, 240)
+				break
+			}
+		}
+		// Реальная CVE не отбрасывается из-за отсутствия/нулевой/неконсистентной оценки: она сохраняется без выдуманного CVSS.
+		unscored := func(note string) {
+			out = append(out, Entry{CVE: id, Product: product, Summary: desc, Source: SourceNVD, Unscored: true, ScoreNote: note})
+		}
+		if len(vu.Cve.Metrics.V31) == 0 {
+			unscored("в NVD для этой CVE нет оценки CVSS v3.1 (метрика отсутствует или ещё не рассчитана)")
+			continue
 		}
 		m := vu.Cve.Metrics.V31[0]
 		for _, x := range vu.Cve.Metrics.V31 {
@@ -368,15 +383,14 @@ func (c *onlineClient) nvd(ctx context.Context, product string, v Version) ([]En
 			}
 		}
 		calc, err := BaseScore(m.CvssData.VectorString)
-		if err != nil || absf(calc-m.CvssData.BaseScore) > 0.05 || m.CvssData.BaseScore <= 0 {
-			continue // оценка не согласуется с вектором — пропускаем
+		if err != nil || absf(calc-m.CvssData.BaseScore) > 0.05 {
+			unscored("оценка CVSS v3.1 в NVD не согласуется с её вектором (или вектор некорректен) — не используется")
+			continue
 		}
-		desc := ""
-		for _, d := range vu.Cve.Descriptions {
-			if d.Lang == "en" {
-				desc = clip(d.Value, 240)
-				break
-			}
+		if m.CvssData.BaseScore <= 0 {
+			out = append(out, Entry{CVE: id, Product: product, CVSS: 0, Vector: m.CvssData.VectorString, Summary: desc, Source: SourceNVD,
+				ScoreNote: "в NVD оценка CVSS v3.1 опубликована как 0.0 (None)"})
+			continue
 		}
 		by := ""
 		if m.Type != "Primary" {
@@ -481,17 +495,28 @@ func (c *onlineClient) osv(ctx context.Context, product, eco, name string, v Ver
 		if id == "" {
 			continue
 		}
-		vec, score := "", 0.0
+		vec, score, zeroVec := "", 0.0, ""
 		for _, s := range vu.Severity {
 			if strings.HasPrefix(s.Score, "CVSS:3.1/") {
-				if sc, err := BaseScore(s.Score); err == nil && sc > 0 {
-					vec, score = s.Score, sc
-					break
+				if sc, err := BaseScore(s.Score); err == nil {
+					if sc > 0 {
+						vec, score = s.Score, sc
+						break
+					}
+					zeroVec = s.Score
 				}
 			}
 		}
 		if vec == "" {
-			continue // без CVSS v3.1 не выдумываем оценку
+			// реальная CVE не отбрасывается: без оценки (или с 0.0) сохраняется без выдуманного CVSS
+			ent := Entry{CVE: id, Product: product, Summary: clip(vu.Summary, 240), Source: SourceOSV}
+			if zeroVec != "" {
+				ent.Vector, ent.ScoreNote = zeroVec, "в OSV оценка CVSS v3.1 опубликована как 0.0 (None)"
+			} else {
+				ent.Unscored, ent.ScoreNote = true, "в OSV для этой записи нет оценки CVSS v3.1"
+			}
+			out = append(out, ent)
+			continue
 		}
 		var fixed []string
 		for _, a := range vu.Affected {

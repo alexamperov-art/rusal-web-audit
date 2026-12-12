@@ -9,6 +9,11 @@ import (
 )
 
 // SeverityFromCVSS — шкала критичности по CVSS v3.1: >=9.0 critical, 7.0–8.9 high, 4.0–6.9 medium, 0.1–3.9 low.
+// UnscoredSeverity — условная критичность реальной CVE, у которой нет опубликованной оценки CVSS v3.1: «Средняя»
+// (консервативно: известная CVE при совпавшей версии, но без данных о воздействии и сложности эксплуатации).
+// Числовой CVSS для таких находок не указывается; в SeverityRationale и Evidence прямо сказано, что оценка условная.
+const UnscoredSeverity = model.SeverityMedium
+
 func SeverityFromCVSS(score float64) model.Severity {
 	switch {
 	case score >= 9.0:
