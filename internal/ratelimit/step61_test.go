@@ -2,6 +2,7 @@ package ratelimit
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -52,10 +53,17 @@ func TestBackoffRetryAfterPauseAndCap(t *testing.T) {
 		t.Errorf("пауза Retry-After не выдержана: %v", d)
 	}
 
+	// пауза сверх MaxRetryAfter НЕ сокращается: Wait отказывает (ErrRetryAfterExceeded), а не ждёт меньше, чем просит сервер
 	l2 := New(2)
 	info = l2.Backoff(10 * time.Minute)
-	if info.Pause != MaxRetryAfter || !info.Capped || info.RetryAfter != 10*time.Minute {
-		t.Errorf("потолок Retry-After: %+v", info)
+	if info.Pause != 10*time.Minute || !info.Capped || info.RetryAfter != 10*time.Minute {
+		t.Errorf("Retry-After сверх предела: %+v", info)
+	}
+	if err := l2.Wait(context.Background()); !errors.Is(err, ErrRetryAfterExceeded) {
+		t.Errorf("ожидали ErrRetryAfterExceeded, получили %v", err)
+	}
+	if l2.PauseRejections() != 1 {
+		t.Errorf("PauseRejections=%d", l2.PauseRejections())
 	}
 	// отрицательное значение не создаёт паузу
 	if info := New(2).Backoff(-time.Second); info.Pause != 0 {
@@ -64,7 +72,7 @@ func TestBackoffRetryAfterPauseAndCap(t *testing.T) {
 }
 
 func TestBackoffUnlimitedLimiterOnlyPauses(t *testing.T) {
-	l := New(0)
+	l := NewForTest(0)
 	info := l.Backoff(50 * time.Millisecond)
 	if info.NewRPS != 0 || l.CurrentRPS() != 0 {
 		t.Errorf("лимитер без ограничений не должен получать скорость: %+v", info)

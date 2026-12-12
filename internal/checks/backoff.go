@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -34,7 +35,7 @@ func (b *backoffTracker) note429(cfg Config, resp *http.Response) bool {
 	}
 	switch {
 	case info.Pause > 0 && info.Capped:
-		fmt.Fprintf(&sb, "; пауза по Retry-After ограничена %s (сервер просил %s)", info.Pause, info.RetryAfter.Round(time.Second))
+		fmt.Fprintf(&sb, "; сервер просил паузу %s (Retry-After), что превышает допустимый предел %s: пауза не сокращается, дальнейшие запросы к хосту не выполняются, результаты неполные", info.RetryAfter.Round(time.Second), ratelimit.MaxRetryAfter)
 	case info.Pause > 0:
 		fmt.Fprintf(&sb, "; выдержана пауза %s по Retry-After", info.Pause)
 	case hasRA:
@@ -72,6 +73,16 @@ func (b *backoffTracker) apply(res *model.CheckResult) {
 	if res.Status == model.CheckOK {
 		res.Status = model.CheckPartial
 	}
+}
+
+// pausedOut: ошибка ожидания лимитера из-за паузы Retry-After сервера — это ограничение проверки, а не недоступность цели.
+func pausedOut(res *model.CheckResult, err error) bool {
+	if !errors.Is(err, ratelimit.ErrRetryAfterExceeded) {
+		return false
+	}
+	res.Status = model.CheckPartial
+	res.Limitation = joinLim(res.Limitation, "запрос не выполнен: "+err.Error()+"; результаты модуля неполные, вывод об отсутствии проблем не делается")
+	return true
 }
 
 // parseRetryAfter разбирает Retry-After: число секунд или HTTP-date. ok=false — заголовка нет или он не распознан.

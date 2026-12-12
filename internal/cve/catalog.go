@@ -13,7 +13,14 @@ type Entry struct {
 	Note     string   `json:"note,omitempty"`     // условия эксплуатации (модуль, конфигурация, ОС)
 	By       string   `json:"by,omitempty"`       // кто выставил оценку: "" = NVD (primary), иначе CNA/ADP
 	Source   string   `json:"source,omitempty"`   // "NVD (offline catalog)" | "NVD API" | "OSV.dev"
+	// Unscored: у CVE нет опубликованной оценки CVSS v3.1 (CVSS=0, Vector пуст) — оценку НЕ выдумываем, находка сохраняется.
+	// CVSS=0 при непустом Vector — оценка опубликована как 0.0 (None).
+	Unscored  bool   `json:"unscored,omitempty"`
+	ScoreNote string `json:"score_note,omitempty"` // пояснение, почему оценки нет или она нулевая
 }
+
+// scored: у записи есть реальная положительная оценка CVSS v3.1 с вектором.
+func (e Entry) scored() bool { return e.CVSS > 0 && e.Vector != "" }
 
 const (
 	SourceOffline = "NVD (offline catalog)"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,9 @@ type Config struct {
 	UserAgent      string
 	PortFilter     model.PortFilter // попадает в сводный отчёт
 	Logf           func(format string, args ...any)
+	// OnReport вызывается из горутины цели сразу после завершения цели (может вызываться параллельно) — для инкрементального
+	// сохранения: при аварийном завершении процесса уже готовые отчёты остаются на диске.
+	OnReport func(model.TargetReport)
 	// CVE — настройки стадии cve_lookup (пост-обработка после всех проверок; нулевое значение = выключено).
 	// Онлайн-режим отправляет наружу строго (product, version) — никаких данных о целях.
 	CVE cve.Options
@@ -70,9 +74,19 @@ const (
 	DefaultRPS = 2.0
 )
 
-// EffectiveRPS приводит запрошенный RPS к допустимому: <= 0 -> DefaultRPS, > MaxRPS -> MaxRPS.
+// ValidateRPS — единая строгая проверка запрошенной скорости (CLI, Web UI, библиотечные вызовы):
+// допустимо только конечное число из (0, MaxRPS]. NaN, ±Inf, <= 0 и > MaxRPS — ошибка.
+func ValidateRPS(rps float64) error {
+	if math.IsNaN(rps) || math.IsInf(rps, 0) || rps <= 0 || rps > MaxRPS {
+		return fmt.Errorf("rps должен быть конечным числом в диапазоне (0, %g] — жёсткий потолок %g запроса/с на хост", MaxRPS, MaxRPS)
+	}
+	return nil
+}
+
+// EffectiveRPS приводит запрошенный RPS к допустимому и НИКОГДА не возвращает NaN/0/значение выше потолка:
+// NaN и <= 0 -> DefaultRPS, > MaxRPS (включая +Inf) -> MaxRPS. Строгая проверка входа — ValidateRPS.
 func EffectiveRPS(rps float64) float64 {
-	if rps <= 0 {
+	if math.IsNaN(rps) || rps <= 0 {
 		return DefaultRPS
 	}
 	if rps > MaxRPS {
@@ -107,6 +121,13 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
+func joinLimitation(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "; " + b
+}
+
 // RunTarget запускает все зарегистрированные модули параллельно и собирает отчёт.
 // Ошибка одного модуля не ломает отчёт: она фиксируется в CheckResults и Limitations.
 func RunTarget(ctx context.Context, target model.Target, cfg Config) model.TargetReport {
@@ -133,7 +154,18 @@ func runTarget(ctx context.Context, target model.Target, cfg Config, lim *rateli
 		go func(i int, m checks.Check) {
 			defer wg.Done()
 			cfg.emit(ProgressEvent{Kind: ProgressModuleStart, Target: target.NormalizedURL, Slug: slug, Module: m.Name(), Status: "running"})
+			rej0 := lim.PauseRejections()
 			results[i] = runModule(ctx, m, target, ccfg, cfg.ModuleTimeout)
+			if n := lim.PauseRejections() - rej0; n > 0 {
+				// Сервер потребовал паузу (Retry-After), которая не укладывается в бюджет: часть запросов НЕ выполнена,
+				// поэтому «чистый» результат модуля нельзя считать полным — фиксируем ограничение вместо ложного вывода.
+				if results[i].Status == model.CheckOK {
+					results[i].Status = model.CheckPartial
+				}
+				results[i].Limitation = joinLimitation(results[i].Limitation, fmt.Sprintf(
+					"сервер потребовал паузу Retry-After (HTTP 429), не укладывающуюся в допустимый бюджет (%s) или таймаут модуля: не выполнено запросов — %d; результаты модуля неполные, отсутствие находок не означает отсутствие проблемы",
+					ratelimit.MaxRetryAfter, n))
+			}
 			cfg.emit(ProgressEvent{Kind: ProgressModuleDone, Target: target.NormalizedURL, Slug: slug, Module: m.Name(), Status: results[i].Status,
 				Findings: len(results[i].Findings), Services: len(results[i].Services), DurationMs: results[i].DurationMs})
 			cfg.logf("[модуль] %s: %s -> %s (находок: %d, %d мс)", target.NormalizedURL, m.Name(), results[i].Status, len(results[i].Findings), results[i].DurationMs)
@@ -472,6 +504,9 @@ func RunBatch(ctx context.Context, targets []model.Target, sourceFile string, cf
 			defer wg.Done()
 			defer func() { <-sem }()
 			reports[i] = runTarget(ctx, t, cfg, limiters[strings.ToLower(t.Host)])
+			if cfg.OnReport != nil {
+				cfg.OnReport(reports[i])
+			}
 		}(i, t)
 	}
 	wg.Wait()

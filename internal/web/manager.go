@@ -31,7 +31,8 @@ import (
 const (
 	StatusQueued      = "queued"
 	StatusRunning     = "running"
-	StatusDone        = "done"
+	StatusDone        = "done"    // все цели просканированы полностью (ok)
+	StatusPartial     = "partial" // запуск завершён, но часть целей partial/failed (результаты неполные)
 	StatusCanceled    = "canceled"
 	StatusFailed      = "failed"
 	StatusInterrupted = "interrupted" // сервер остановился во время выполнения (обнаружено при загрузке истории)
@@ -89,6 +90,7 @@ type RunRequest struct {
 	Checks           []string // как -checks; пусто — все доступные
 	CVE              *bool    // nil — включено
 	CVEOnline        bool
+	RetryOf          string // id прошлого запуска: если URLs/FileData не заданы, берутся сохранённые входные данные того запуска
 }
 
 // RunParams — сохранённые параметры запуска.
@@ -101,6 +103,8 @@ type RunParams struct {
 	CVEOnline        bool     `json:"cve_online"`
 	CAFile           string   `json:"ca_file,omitempty"` // только имя файла
 	Source           string   `json:"source"`
+	HasInput         bool     `json:"has_input,omitempty"` // входные данные сохранены: «Повторить запуск» воспроизводит их точно (в т.ч. CSV)
+	RetryOf          string   `json:"retry_of,omitempty"`  // запуск, с которого повторены входные данные
 }
 
 // TargetProgress — ход сканирования одной цели.
@@ -149,6 +153,7 @@ type RunManager struct {
 	mu       sync.Mutex
 	runs     map[string]*Run
 	activeID string
+	stopping bool // Shutdown вызван: активный запуск остановлен сигналом, а не пользователем
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 }
@@ -212,18 +217,39 @@ func (m *RunManager) loadHistory() {
 }
 
 // save атомарно записывает run.json (вызывается под m.mu или до публикации запуска).
-func (m *RunManager) save(r *Run) {
+// Возвращает ошибку (и логирует её): вызывающий решает, критична ли она для статуса запуска.
+func (m *RunManager) save(r *Run) error {
 	dir := filepath.Join(m.base, r.ID)
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
-		return
+		m.logf("[web] не удалось сериализовать %s: %v", r.ID, err)
+		return err
 	}
 	tmp := filepath.Join(dir, runFile+".tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		m.logf("[web] не удалось сохранить %s: %v", r.ID, err)
-		return
+	fail := func(what string, err error) error {
+		_ = os.Remove(tmp)
+		m.logf("[web] не удалось сохранить %s (%s): %v", r.ID, what, err)
+		return fmt.Errorf("%s: %w", what, err)
 	}
-	_ = os.Rename(tmp, filepath.Join(dir, runFile))
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fail("создание временного файла", err)
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return fail("запись", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fail("fsync", err)
+	}
+	if err := f.Close(); err != nil {
+		return fail("закрытие", err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, runFile)); err != nil {
+		return fail("переименование", err)
+	}
+	return nil
 }
 
 func (r *Run) addEvent(text string) {
@@ -300,6 +326,74 @@ func (m *RunManager) guardTarget(t model.Target) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// Сохранённые входные данные запуска (для воспроизводимого «Повторить запуск», в т.ч. CSV с персональными портами).
+// Эти файлы не отдаются через /api/runs/{id}/files (имена не подходят под whitelist отчётов).
+const (
+	inputMetaFile = "input_meta.json"
+	inputURLsFile = "input_urls.txt"
+	inputDataFile = "input_file.bin"
+)
+
+type inputMeta struct {
+	URLsFormat string `json:"urls_format"`
+	FileName   string `json:"file_name"`
+	HasURLs    bool   `json:"has_urls"`
+	HasFile    bool   `json:"has_file"`
+}
+
+func (m *RunManager) saveInput(dir string, req RunRequest) error {
+	meta := inputMeta{URLsFormat: req.URLsFormat, FileName: req.FileName, HasURLs: strings.TrimSpace(req.URLs) != "", HasFile: req.FileData != nil}
+	if meta.HasURLs {
+		if err := os.WriteFile(filepath.Join(dir, inputURLsFile), []byte(req.URLs), 0o600); err != nil {
+			return err
+		}
+	}
+	if meta.HasFile {
+		if err := os.WriteFile(filepath.Join(dir, inputDataFile), req.FileData, 0o600); err != nil {
+			return err
+		}
+	}
+	b, _ := json.Marshal(meta)
+	return os.WriteFile(filepath.Join(dir, inputMetaFile), b, 0o600)
+}
+
+// loadInput подставляет в req сохранённые входные данные запуска RetryOf (только если req не содержит собственных целей).
+func (m *RunManager) loadInput(req *RunRequest) error {
+	if req.RetryOf == "" || strings.TrimSpace(req.URLs) != "" || req.FileData != nil {
+		return nil
+	}
+	if !runIDRe.MatchString(req.RetryOf) {
+		return verr("retry_of: недопустимый идентификатор запуска")
+	}
+	m.mu.Lock()
+	_, known := m.runs[req.RetryOf]
+	m.mu.Unlock()
+	if !known {
+		return verr("retry_of: запуск не найден")
+	}
+	dir := filepath.Join(m.base, req.RetryOf)
+	mb, err := os.ReadFile(filepath.Join(dir, inputMetaFile))
+	var meta inputMeta
+	if err != nil || json.Unmarshal(mb, &meta) != nil {
+		return verr("у запуска %s нет сохранённых входных данных (он создан до обновления): введите цели или загрузите файл заново", req.RetryOf)
+	}
+	if meta.HasURLs {
+		b, err := os.ReadFile(filepath.Join(dir, inputURLsFile))
+		if err != nil {
+			return verr("сохранённые входные данные запуска %s повреждены: %v", req.RetryOf, err)
+		}
+		req.URLs, req.URLsFormat = string(b), meta.URLsFormat
+	}
+	if meta.HasFile {
+		b, err := os.ReadFile(filepath.Join(dir, inputDataFile))
+		if err != nil {
+			return verr("сохранённые входные данные запуска %s повреждены: %v", req.RetryOf, err)
+		}
+		req.FileData, req.FileName = b, meta.FileName
 	}
 	return nil
 }
@@ -381,8 +475,8 @@ func (m *RunManager) Start(req RunRequest) (*Run, error) {
 	if req.RPS != nil {
 		rps = *req.RPS
 	}
-	if rps <= 0 || rps > orchestrator.MaxRPS || rps != rps {
-		return nil, verr("rps должен быть в диапазоне (0, %.0f] — жёсткий потолок %.0f запроса/с на хост", orchestrator.MaxRPS, orchestrator.MaxRPS)
+	if err := orchestrator.ValidateRPS(rps); err != nil {
+		return nil, verr("%v", err)
 	}
 	rps = orchestrator.EffectiveRPS(rps)
 	pf, err := scope.ParsePortFilter(req.Ports)
@@ -410,6 +504,9 @@ func (m *RunManager) Start(req RunRequest) (*Run, error) {
 	cveOn := req.CVE == nil || *req.CVE
 	if req.CVEOnline && !cveOn {
 		return nil, verr("cve_online требует включённой стадии CVE")
+	}
+	if err := m.loadInput(&req); err != nil {
+		return nil, err
 	}
 	tl, lerrs, source, err := m.buildTargets(req, pf)
 	if err != nil {
@@ -445,6 +542,13 @@ func (m *RunManager) Start(req RunRequest) (*Run, error) {
 	for _, le := range lerrs {
 		r.LoadErrors = append(r.LoadErrors, le.String())
 	}
+	if err := m.saveInput(dir, req); err != nil {
+		m.logf("[web] %s: не удалось сохранить входные данные: %v", id, err)
+		r.addEvent("внимание: входные данные запуска не сохранены (" + err.Error() + ") — «Повторить запуск» потребует загрузить файл заново")
+	} else {
+		r.Params.HasInput = true
+	}
+	r.Params.RetryOf = req.RetryOf
 	if strings.TrimSpace(req.Ports) != "" && (strings.EqualFold(req.URLsFormat, "csv") || strings.HasSuffix(strings.ToLower(req.FileName), ".csv")) {
 		r.addEvent("внимание: задан фильтр портов «" + req.Ports + "» — персональные порты CSV (http_port/https_port/extra_port) ограничены этим списком; оставьте поле «Порты» пустым, чтобы сканировать порты из файла")
 	}
@@ -519,23 +623,31 @@ func (m *RunManager) execute(ctx context.Context, cancel context.CancelFunc, id,
 	}
 	m.mu.Unlock()
 
-	reports, summary := orchestrator.RunBatch(ctx, tl, source, cfg)
-	canceled := ctx.Err() != nil
-	var werr error
-	for _, rep := range reports {
+	// Инкрементальное сохранение: готовый отчёт цели сразу попадает на диск (при аварийном завершении он не теряется).
+	cfg.OnReport = func(rep model.TargetReport) {
 		if _, err := report.WriteTarget(dir, rep); err != nil {
-			werr = err
-			break
+			m.logf("[web] %s: не удалось сохранить отчёт цели %s: %v (будет повторная попытка при финальной записи)", id, rep.Target.NormalizedURL, err)
 		}
 	}
+	reports, summary := orchestrator.RunBatch(ctx, tl, source, cfg)
+	canceled := ctx.Err() != nil
+	m.mu.Lock()
+	stopped := m.stopping
+	m.mu.Unlock()
 	for _, le := range lerrs {
 		summary.Limitations = append(summary.Limitations, "строка пропущена при загрузке: "+le.String())
 	}
 	if canceled {
 		summary.Limitations = append(summary.Limitations, "запуск отменён пользователем — результаты частичные")
 	}
-	if werr == nil {
-		_, werr = report.WriteSummary(dir, summary)
+	if stopped {
+		summary.Limitations = append(summary.Limitations, "сервер остановлен сигналом во время запуска — результаты частичные")
+	}
+	// Ошибка записи одного отчёта не прерывает запись остальных отчётов и сводки (WriteBatch собирает все ошибки).
+	werrs := report.WriteBatch(dir, reports, &summary, true, m.logf)
+	var werr error
+	if len(werrs) > 0 {
+		werr = errors.Join(werrs...)
 	}
 
 	m.mu.Lock()
@@ -560,15 +672,50 @@ func (m *RunManager) execute(ctx context.Context, cancel context.CancelFunc, id,
 		case werr != nil:
 			r.Status = StatusFailed
 			r.Error = "ошибка записи отчётов: " + werr.Error()
+		case stopped:
+			r.Status = StatusInterrupted
+			r.Error = "сервер остановлен сигналом во время выполнения; частичные отчёты сохранены"
 		case canceled:
 			r.Status = StatusCanceled
 		default:
-			r.Status = StatusDone
+			r.Status = outcomeStatus(reports)
+			if r.Status == StatusPartial {
+				r.Error = "часть целей просканирована не полностью (partial/failed) — см. отчёты целей и ограничения"
+			} else if r.Status == StatusFailed {
+				r.Error = "ни одна цель не была просканирована"
+			}
 		}
 		r.addEvent(fmt.Sprintf("запуск завершён: %s (целей %d, успешно %d, не удалось %d)", r.Status, summary.TotalTargets, summary.SucceededTargets, summary.FailedTargets))
-		m.save(r)
+		if err := m.save(r); err != nil {
+			r.Error = strings.TrimSpace(r.Error + " [run.json не сохранён: " + err.Error() + " — статус после перезапуска может отображаться некорректно]")
+			r.addEvent("ошибка сохранения run.json: " + err.Error())
+		}
 	}
 	m.activeID, m.cancel = "", nil
+}
+
+// outcomeStatus — итоговый статус завершённого (не отменённого) запуска: done — все цели ok; failed — ни одна цель не
+// просканирована (или целей нет); partial — часть целей partial/failed.
+func outcomeStatus(reports []model.TargetReport) string {
+	if len(reports) == 0 {
+		return StatusFailed
+	}
+	failed, notOK := 0, 0
+	for _, r := range reports {
+		if r.Status == model.TargetFailed {
+			failed++
+		}
+		if r.Status != model.TargetOK {
+			notOK++
+		}
+	}
+	switch {
+	case failed == len(reports):
+		return StatusFailed
+	case notOK > 0:
+		return StatusPartial
+	}
+	return StatusDone
 }
 
 // Cancel отменяет активный запуск (вызывает CancelFunc контекста RunBatch).
@@ -599,6 +746,7 @@ func (m *RunManager) Wait() { m.wg.Wait() }
 // Shutdown отменяет активный запуск и ждёт записи частичных отчётов (не дольше ctx).
 func (m *RunManager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
+	m.stopping = true
 	if m.cancel != nil {
 		m.cancel()
 	}

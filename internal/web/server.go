@@ -31,8 +31,9 @@ const (
 
 // ServerOptions — параметры HTTP-обработчика.
 type ServerOptions struct {
-	AllowRemote  bool  // false — принимаются только запросы с loopback-заголовком Host (защита от DNS rebinding)
-	MaxBodyBytes int64 // 0 — DefaultMaxBodyBytes
+	Token        string // непустой — все маршруты, кроме /healthz, требуют токен (Bearer или пароль Basic); при AllowRemote обязателен
+	AllowRemote  bool   // false — принимаются только запросы с loopback-заголовком Host (защита от DNS rebinding)
+	MaxBodyBytes int64  // 0 — DefaultMaxBodyBytes
 }
 
 type server struct {
@@ -57,6 +58,10 @@ func NewHandler(m *RunManager, o ServerOptions) http.Handler {
 	mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancel)
 	mux.HandleFunc("GET /api/runs/{id}/files/{name}", s.handleFile)
 	mux.HandleFunc("GET /api/diff", s.handleDiff)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write([]byte("ok\n"))
+	})
 	return s.middleware(mux)
 }
 
@@ -71,6 +76,17 @@ func (s *server) middleware(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Set("Cache-Control", "no-store")
+		}
+		// Аутентификация: /healthz открыт (только «ok»), остальное — по токену. Доступ из сети без токена не обслуживается вовсе.
+		if r.URL.Path != "/healthz" {
+			if s.opts.AllowRemote && s.opts.Token == "" {
+				writeErr(w, http.StatusForbidden, "доступ из сети без токена запрещён (задайте -web-token / AUDIT_WEB_TOKEN)")
+				return
+			}
+			if s.opts.Token != "" && !authorized(r, s.opts.Token) {
+				denyAuth(w)
+				return
+			}
 		}
 		// Защита от DNS rebinding: при loopback-привязке принимаем только loopback-имена в Host.
 		if !s.opts.AllowRemote {
@@ -190,6 +206,7 @@ type jsonRunRequest struct {
 	Checks           []string `json:"checks"`
 	CVE              *bool    `json:"cve"`
 	CVEOnline        bool     `json:"cve_online"`
+	RetryOf          string   `json:"retry_of"`
 }
 
 const caFromCLI = "ca_file задаётся только флагом -ca-file при запуске сервера; передавать путь из браузера нельзя"
@@ -216,7 +233,7 @@ func (s *server) parseRequest(r *http.Request) (RunRequest, int, string) {
 			return RunRequest{}, http.StatusBadRequest, "некорректный JSON: " + err.Error()
 		}
 		return RunRequest{URLs: jr.URLs, URLsFormat: jr.Format, RPS: jr.RPS, Ports: jr.Ports, ModuleTimeoutSec: jr.ModuleTimeoutSec,
-			Checks: jr.Checks, CVE: jr.CVE, CVEOnline: jr.CVEOnline}, 0, ""
+			Checks: jr.Checks, CVE: jr.CVE, CVEOnline: jr.CVEOnline, RetryOf: jr.RetryOf}, 0, ""
 	case "multipart/form-data":
 		if err := r.ParseMultipartForm(maxMultipartMemory); err != nil {
 			if tooLarge(err) {
@@ -238,7 +255,7 @@ func (s *server) parseRequest(r *http.Request) (RunRequest, int, string) {
 		if _, ok := r.MultipartForm.File["ca_file"]; ok {
 			return RunRequest{}, http.StatusBadRequest, caFromCLI
 		}
-		req := RunRequest{URLs: get("urls"), URLsFormat: get("format"), Ports: get("ports")}
+		req := RunRequest{URLs: get("urls"), URLsFormat: get("format"), Ports: get("ports"), RetryOf: get("retry_of")}
 		if v := get("rps"); v != "" {
 			x, err := strconv.ParseFloat(v, 64)
 			if err != nil {

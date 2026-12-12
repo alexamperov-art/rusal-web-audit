@@ -100,6 +100,9 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 		resp, err = doGet(newClient(true))
 	}
 	if err != nil {
+		if pausedOut(&res, err) {
+			return res
+		}
 		res.Status = model.CheckError
 		res.Error = "цель недоступна: " + err.Error()
 		return res

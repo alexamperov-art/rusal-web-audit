@@ -57,6 +57,7 @@ func run(args []string) int {
 		caFile      = fs.String("ca-file", "", "PEM-файл с дополнительными доверенными корневыми/промежуточными CA (добавляются к системным корням) для проверки TLS-сертификатов")
 		checksFlag  = fs.String("checks", "", "модули через запятую (например «http_baseline,tls_audit»); пусто = все (см. -list-checks)")
 		webFlag     = fs.String("web", "", "запустить встроенный Web UI на адресе, например 127.0.0.1:8080 («:8080» = 127.0.0.1:8080); пусто = обычный CLI-режим")
+		webToken    = fs.String("web-token", "", "токен доступа к Web UI (Bearer или пароль Basic); обязателен с -web-allow-remote, не короче 16 символов; лучше передавать через переменную окружения AUDIT_WEB_TOKEN (флаг виден в списке процессов)")
 		webRemote   = fs.Bool("web-allow-remote", false, "разрешить -web на non-loopback адресе (0.0.0.0, IP сети); по умолчанию запрещено")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -89,7 +90,11 @@ func run(args []string) int {
 	}
 
 	if *webFlag != "" {
-		return runWeb(webParams{addr: *webFlag, allowRemote: *webRemote, out: *outFlag, timeout: *timeoutFlag,
+		token := *webToken
+		if token == "" {
+			token = os.Getenv("AUDIT_WEB_TOKEN")
+		}
+		return runWeb(webParams{addr: *webFlag, allowRemote: *webRemote, token: token, out: *outFlag, timeout: *timeoutFlag,
 			concurrency: *concFlag, caFile: *caFile, cveCache: *cveCache, checks: checkNames,
 			hasTargets: *urlFlag != "" || *targetsFlag != ""})
 	}
@@ -106,8 +111,8 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "ошибка: -concurrency должен быть >= 1, -timeout > 0")
 		return 2
 	}
-	if *rpsFlag <= 0 || *rpsFlag > orchestrator.MaxRPS {
-		fmt.Fprintln(os.Stderr, "ошибка: -rps должен быть в диапазоне (0, 2]")
+	if err := orchestrator.ValidateRPS(*rpsFlag); err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка: -rps:", err)
 		return 2
 	}
 	var rootCAs *x509.CertPool
@@ -157,8 +162,13 @@ func run(args []string) int {
 		tl = []model.Target{t}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// SIGINT и SIGTERM: останавливаем сканирование и сохраняем частичные отчёты; повторный сигнал завершает процесс сразу.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		stop() // возвращает стандартное поведение сигналов: второй Ctrl+C/SIGTERM убивает процесс
+	}()
 
 	cfg := orchestrator.Config{
 		Registry:       reg,
@@ -178,29 +188,28 @@ func run(args []string) int {
 	if *cveCache != "" && !(*cveFlag && *cveOnline) {
 		logf("предупреждение: -cve-cache используется только вместе с -cve-online")
 	}
+	// Инкрементальное сохранение: готовый отчёт цели сразу на диске (не теряется при аварийном завершении).
+	cfg.OnReport = func(r model.TargetReport) {
+		if _, err := report.WriteTarget(*outFlag, r); err != nil {
+			logf("[отчёт] %s: не удалось сохранить сразу после проверки: %v (повтор при финальной записи)", r.Target.NormalizedURL, err)
+		}
+	}
 	reports, summary := orchestrator.RunBatch(ctx, tl, source, cfg)
 	if ctx.Err() != nil {
-		fmt.Fprintln(os.Stderr, "прервано пользователем; частичные отчёты будут сохранены")
-	}
-
-	for _, r := range reports {
-		paths, err := report.WriteTarget(*outFlag, r)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "ошибка записи отчёта:", err)
-			return 1
-		}
-		logf("[отчёт] %s -> %v", r.Target.NormalizedURL, paths)
+		fmt.Fprintln(os.Stderr, "прервано сигналом; частичные отчёты будут сохранены (повторный сигнал — немедленный выход)")
+		summary.Limitations = append(summary.Limitations, "запуск прерван сигналом (SIGINT/SIGTERM) — результаты частичные")
 	}
 	if batch {
 		for _, le := range loadErrs {
 			summary.Limitations = append(summary.Limitations, "строка пропущена при загрузке: "+le.String())
 		}
-		paths, err := report.WriteSummary(*outFlag, summary)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "ошибка записи сводного отчёта:", err)
-			return 1
-		}
-		logf("[сводка] %v", paths)
+	}
+	// Ошибка записи одного отчёта не останавливает запись остальных отчётов и сводки; ошибки собираются и дают код 1.
+	werrs := report.WriteBatch(*outFlag, reports, &summary, batch, logf)
+	for _, e := range werrs {
+		fmt.Fprintln(os.Stderr, "ошибка записи:", e)
+	}
+	if batch {
 		fmt.Printf("Готово: целей %d, просканировано %d, не удалось %d. Сводка: %s/summary.html\n",
 			summary.TotalTargets, summary.SucceededTargets, summary.FailedTargets, *outFlag)
 	} else {
@@ -209,6 +218,8 @@ func run(args []string) int {
 	}
 
 	switch {
+	case len(werrs) > 0:
+		return 1
 	case ctx.Err() != nil:
 		return 130
 	case summary.FailedTargets == summary.TotalTargets:
@@ -222,6 +233,7 @@ func run(args []string) int {
 type webParams struct {
 	addr        string
 	allowRemote bool
+	token       string
 	out         string
 	timeout     time.Duration
 	concurrency int
@@ -237,6 +249,10 @@ func runWeb(p webParams) int {
 	addr, err := web.ValidateListenAddr(p.addr, p.allowRemote)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ошибка в -web:", err)
+		return 2
+	}
+	if err := web.ValidateAuth(p.allowRemote, p.token); err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка в -web-token:", err)
 		return 2
 	}
 	if p.hasTargets {
@@ -275,7 +291,7 @@ func runWeb(p webParams) int {
 		return 1
 	}
 	srv := &http.Server{
-		Handler:           web.NewHandler(mgr, web.ServerOptions{AllowRemote: p.allowRemote}),
+		Handler:           web.NewHandler(mgr, web.ServerOptions{AllowRemote: p.allowRemote, Token: p.token}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
@@ -288,7 +304,7 @@ func runWeb(p webParams) int {
 	go func() { errc <- srv.Serve(ln) }()
 	fmt.Printf("Web UI: http://%s/  (отчёты и история: %s/runs; Ctrl+C — остановка)\n", ln.Addr().String(), p.out)
 	if p.allowRemote {
-		logf("предупреждение: Web UI доступен из сети (-web-allow-remote); аутентификации нет — ограничьте доступ на уровне сети")
+		logf("Web UI доступен из сети (-web-allow-remote): все маршруты, кроме /healthz, требуют токен; используйте HTTPS-прокси или VPN — токен по HTTP передаётся открытым текстом")
 	}
 	select {
 	case <-ctx.Done():

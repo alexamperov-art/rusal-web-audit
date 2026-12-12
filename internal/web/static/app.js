@@ -5,7 +5,7 @@
   var SEVS = ["critical", "high", "medium", "low", "info"];
   var SEV_RU = { critical: "Критических", high: "Высоких", medium: "Средних", low: "Низких", info: "Инфо" };
   var SEV_ONE = { critical: "Критическая", high: "Высокая", medium: "Средняя", low: "Низкая", info: "Инфо" };
-  var STATUS_RU = { queued: "В очереди", running: "Выполняется", done: "Завершён", canceled: "Отменён", failed: "Ошибка", interrupted: "Прерван",
+  var STATUS_RU = { queued: "В очереди", running: "Выполняется", done: "Завершён", partial: "Частично", canceled: "Отменён", failed: "Ошибка", interrupted: "Прерван",
     ok: "ок", partial: "частично", pending: "ожидает", skipped: "пропущен" };
   var MODULES = {
     http_baseline: "Доступность цели, раскрытие версий в Server / X-Powered-By, базовые защитные заголовки (nosniff, X-Frame-Options, HSTS).",
@@ -20,7 +20,7 @@
   var RUN_ID_RE = /^[a-zA-Z0-9_-]+$/;
   var MAX_FILE = 2 * 1024 * 1024;
   var SVGNS = "http://www.w3.org/2000/svg";
-  var state = { config: null, tab: "new", runs: [], active: "", runId: null, run: null, timer: null, report: null, slug: null,
+  var state = { retryOf: null, config: null, tab: "new", runs: [], active: "", runId: null, run: null, timer: null, report: null, slug: null,
     file: null, diff: null, dfilter: "all", runsKey: "" };
 
   function $(id) { return document.getElementById(id); }
@@ -159,6 +159,7 @@
       if (f.size > MAX_FILE) { msg("formMsg", "Файл больше 2 МиБ"); return; }
       if (ext === ".csv") $("format").value = "csv";
     }
+    if (f) state.retryOf = null; // загружен новый файл — сохранённые входные данные прошлого запуска не используются
     state.file = f || null;
     var chip = $("fileChip");
     if (state.file) {
@@ -182,14 +183,17 @@
     $("fileClear").addEventListener("click", function () { setFile(null); });
   })();
 
+  $("urls").addEventListener("input", function () { state.retryOf = null; }); // пользователь правит цели вручную — берём их, а не копию прошлого запуска
   // ---------- запуск ----------
   $("runForm").addEventListener("submit", function (ev) {
     ev.preventDefault();
     var urls = $("urls").value;
-    if (!urls.trim() && !state.file) { msg("formMsg", "Введите URL или выберите файл .txt/.csv"); return; }
+    if (state.retryOf) urls = ""; // повтор: цели и CSV берутся на сервере из сохранённых входных данных запуска
+    if (!urls.trim() && !state.file && !state.retryOf) { msg("formMsg", "Введите URL или выберите файл .txt/.csv"); return; }
     var fd = new FormData();
     if (urls.trim()) { fd.append("urls", urls); fd.append("format", $("format").value); }
     if (state.file) fd.append("file", state.file, state.file.name);
+    if (state.retryOf) fd.append("retry_of", state.retryOf);
     fd.append("rps", $("rps").value);
     fd.append("ports", $("ports").value.trim());
     fd.append("module_timeout_sec", $("moduleTimeout").value);
@@ -202,6 +206,7 @@
     msg("formMsg", "Запуск…", true);
     api("/api/runs", { method: "POST", body: fd }).then(function (run) {
       msg("formMsg", "Запуск " + run.id + " создан", true);
+      state.retryOf = null;
       state.runId = null;
       return loadRuns().then(function () { selectRun(run.id); });
     }).catch(function (e) {
@@ -224,13 +229,16 @@
     $("urls").value = (run.targets || []).map(function (t) { return t.url; }).join("\n");
     $("format").value = "txt";
     setFile(null);
+    state.retryOf = p.has_input ? run.id : null; // setFile(null) сбрасывать не должен — ставим после
     setRPS(p.rps);
     $("ports").value = p.ports || ""; syncPortsWarn();
     if (p.module_timeout_sec) $("moduleTimeout").value = p.module_timeout_sec;
     setModules(p.checks && p.checks.length ? p.checks : null);
     $("cve").checked = p.cve !== false; $("cveOnline").checked = !!p.cve_online && p.cve !== false;
     showTab("new");
-    msg("formMsg", "Цели и настройки запуска " + run.id + " подставлены — проверьте и нажмите «Запустить аудит». Персональные порты строк CSV не восстанавливаются: при необходимости загрузите исходный файл.", true);
+    msg("formMsg", state.retryOf
+      ? "Настройки запуска " + run.id + " подставлены. Входные данные (в т.ч. CSV с персональными портами) будут взяты из сохранённой копии запуска — нажмите «Запустить аудит». Если измените список URL или загрузите файл, будет использован он."
+      : "Настройки запуска " + run.id + " подставлены, но входные данные этого запуска не сохранены (он создан до обновления): персональные порты CSV не восстановятся — загрузите исходный файл.", true);
   });
 
   // ---------- история и шапка ----------
@@ -570,10 +578,13 @@
     var sev = sevClass(f.severity);
     var d = el("details", "ditem d-" + kind);
     var sm = el("summary");
-    add(sm, el("span", "dmark", kind === "new" ? "+" : kind === "resolved" ? "−" : "="),
+    add(sm, el("span", "dmark", kind === "new" ? "+" : kind === "resolved" ? "−" : kind === "unverified" ? "?" : kind === "changed" ? "~" : "="),
       el("span", "sevb " + sev, SEV_ONE[sev] || sev), el("span", "ftitle", f.title), el("span", "tag", f.module));
     if (f.port) sm.appendChild(el("span", "tag", "порт " + f.port));
     if (f.base_severity) sm.appendChild(el("span", "tag", "было: " + (SEV_ONE[sevClass(f.base_severity)] || f.base_severity)));
+    if (f.base_version) sm.appendChild(el("span", "tag", "версия была: " + f.base_version));
+    if (f.base_title) sm.appendChild(el("span", "tag", "заголовок был: " + f.base_title));
+    if (f.reason) sm.appendChild(el("span", "tag warn", "не перепроверено: " + f.reason));
     if (typeof f.cvss_v31 === "number") sm.appendChild(el("span", "tag cvss", "CVSS " + f.cvss_v31.toFixed(1)));
     if (f.cve && f.cve.length) sm.appendChild(cveLinks(f.cve));
     var body = el("div", "fbody");
@@ -585,7 +596,8 @@
   function renderDiff() {
     var d = state.diff; if (!d) return;
     var k = $("dKpis"); clear(k);
-    add(k, kpi("k-new", "+" + d.new_total, "Новых"), kpi("k-res", "−" + d.resolved_total, "Исправленных"), kpi("k-same", d.unchanged_total, "Без изменений"),
+    add(k, kpi("k-new", "+" + d.new_total, "Новых"), kpi("k-res", "−" + d.resolved_total, "Исправленных (доказано)"),
+      kpi("k-unv", "?" + (d.unverified_total || 0), "Не перепроверено"), kpi("k-chg", "~" + (d.changed_total || 0), "Изменились"), kpi("k-same", d.unchanged_total, "Без изменений"),
       kpi("k-total", (d.added_targets || []).length + " / " + (d.removed_targets || []).length, "Целей добавлено / убрано"),
       kpi("k-total", (d.common_targets || []).length, "Общих целей"));
     var dl = $("dDelta"); clear(dl);
@@ -604,6 +616,8 @@
       var items = [];
       if (f === "all" || f === "new") (t.new || []).forEach(function (x) { items.push([x, "new"]); });
       if (f === "all" || f === "resolved") (t.resolved || []).forEach(function (x) { items.push([x, "resolved"]); });
+      if (f === "all" || f === "unverified") (t.unverified || []).forEach(function (x) { items.push([x, "unverified"]); });
+      if (f === "all" || f === "changed") (t.changed || []).forEach(function (x) { items.push([x, "changed"]); });
       if (f === "all" || f === "unchanged") (t.unchanged || []).forEach(function (x) { items.push([x, "unchanged"]); });
       var targetChanged = t.state !== "common";
       if (!items.length && !(f === "all" && targetChanged)) return;
@@ -612,7 +626,7 @@
       var hd = el("div", "dthead");
       add(hd, el("span", "u", t.url),
         el("span", "pill " + (t.state === "added" ? "st-running" : t.state === "removed" ? "st-skipped" : "st-ok"), t.state === "added" ? "цель добавлена" : t.state === "removed" ? "цель убрана" : "общая цель"),
-        el("span", "dcount n", "+" + (t.new || []).length), el("span", "dcount r", "−" + (t.resolved || []).length), el("span", "dcount u", "=" + (t.unchanged || []).length));
+        el("span", "dcount n", "+" + (t.new || []).length), el("span", "dcount r", "−" + (t.resolved || []).length), el("span", "dcount v", "?" + (t.unverified || []).length), el("span", "dcount c", "~" + (t.changed || []).length), el("span", "dcount u", "=" + (t.unchanged || []).length));
       box.appendChild(hd);
       items.forEach(function (x) { box.appendChild(diffItem(x[0], x[1])); });
       list.appendChild(box);

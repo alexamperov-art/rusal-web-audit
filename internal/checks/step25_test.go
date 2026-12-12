@@ -135,7 +135,7 @@ func TestHTTPBaselineRedirectsRespectRateLimit(t *testing.T) {
 	defer srv.Close()
 	start := time.Now()
 	// 10 rps => 100 мс между запросами; 3 запроса (1 + 2 редиректа) => >= ~200 мс
-	res := HTTPBaseline{}.Run(context.Background(), mustTarget(t, srv.URL), Config{Timeout: 3 * time.Second, Limiter: ratelimit.New(10)})
+	res := HTTPBaseline{}.Run(context.Background(), mustTarget(t, srv.URL), Config{Timeout: 3 * time.Second, Limiter: ratelimit.NewForTest(10)})
 	if res.Status == model.CheckError {
 		t.Fatal(res.Error)
 	}

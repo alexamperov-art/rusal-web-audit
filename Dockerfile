@@ -17,6 +17,9 @@ USER audit
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s CMD wget -qO /dev/null http://127.0.0.1:8080/api/config || exit 1
+# /healthz не требует токена и отдаёт только «ok».
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s CMD wget -qO /dev/null http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["/usr/local/bin/audit"]
+# Безопасно по умолчанию: без переменной AUDIT_WEB_TOKEN (>=16 символов) контейнер не стартует (код 2).
+# Запуск: docker run --rm -e AUDIT_WEB_TOKEN="$(openssl rand -hex 16)" -p 127.0.0.1:8080:8080 -v audit-data:/data rusal-web-audit
 CMD ["-web", "0.0.0.0:8080", "-web-allow-remote", "-out", "/data"]

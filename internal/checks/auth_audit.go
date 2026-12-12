@@ -65,7 +65,72 @@ type pwForm struct {
 	hasAction bool
 }
 
+// stripInert заменяет пробелами содержимое неактивных фрагментов HTML: комментариев <!-- -->, <script>, <style>,
+// <template> и <textarea> (длина строки сохраняется). Формы внутри них не отображаются пользователю и не отправляются —
+// принимать их за форму входа было бы ложным срабатыванием.
+func stripInert(body string) string {
+	low := strings.ToLower(body)
+	b := []byte(body)
+	blank := func(from, to int) {
+		for i := from; i < to && i < len(b); i++ {
+			if b[i] != '\n' {
+				b[i] = ' '
+			}
+		}
+	}
+	pos := 0
+	for pos < len(low) {
+		i := strings.IndexByte(low[pos:], '<')
+		if i < 0 {
+			break
+		}
+		start := pos + i
+		rest := low[start:]
+		if strings.HasPrefix(rest, "<!--") {
+			end := strings.Index(rest[4:], "-->")
+			if end < 0 {
+				blank(start, len(b))
+				break
+			}
+			blank(start, start+4+end+3)
+			pos = start + 4 + end + 3
+			continue
+		}
+		matched := false
+		for _, tag := range []string{"script", "style", "template", "textarea"} {
+			if !strings.HasPrefix(rest[1:], tag) {
+				continue
+			}
+			bi := 1 + len(tag)
+			if bi < len(rest) {
+				if c := rest[bi]; c != ' ' && c != '>' && c != '\t' && c != '\n' && c != '\r' && c != '/' {
+					continue
+				}
+			}
+			closeIdx := strings.Index(rest, "</"+tag)
+			if closeIdx < 0 {
+				blank(start, len(b))
+				return string(b)
+			}
+			gt := strings.IndexByte(rest[closeIdx:], '>')
+			endAbs := start + closeIdx + len(tag) + 2
+			if gt >= 0 {
+				endAbs = start + closeIdx + gt + 1
+			}
+			blank(start, endAbs)
+			pos = endAbs
+			matched = true
+			break
+		}
+		if !matched {
+			pos = start + 1
+		}
+	}
+	return string(b)
+}
+
 func passwordForms(body string) []pwForm {
+	body = stripInert(body)
 	low := strings.ToLower(body)
 	var out []pwForm
 	pos := 0

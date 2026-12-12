@@ -91,6 +91,9 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		resp, err = do(newClient(true, true), http.MethodGet, target.NormalizedURL, nil)
 	}
 	if err != nil {
+		if pausedOut(&res, err) {
+			return res
+		}
 		res.Status, res.Error = model.CheckError, "цель недоступна: "+err.Error()
 		return res
 	}

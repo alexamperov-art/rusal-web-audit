@@ -185,12 +185,69 @@ func writeAll(dir string, files map[string][]byte) ([]string, error) {
 	var paths []string
 	for _, n := range names {
 		p := filepath.Join(dir, n)
-		if err := os.WriteFile(p, files[n], 0o644); err != nil {
+		if err := writeFileAtomic(p, files[n]); err != nil {
 			return paths, err
 		}
 		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+// writeFileAtomic пишет во временный файл рядом, сбрасывает на диск и переименовывает: при сбое/убийстве процесса
+// остаётся либо старая версия файла, либо новая целиком, но не обрезанный отчёт.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// WriteBatch записывает отчёты по целям и (при withSummary) сводку. Ошибка записи одного отчёта НЕ прерывает запись
+// остальных отчётов и сводки: все ошибки собираются и возвращаются, а также явно фиксируются в Limitations сводки.
+func WriteBatch(dir string, reports []model.TargetReport, summary *model.SummaryReport, withSummary bool, logf func(string, ...any)) []error {
+	var errs []error
+	for _, r := range reports {
+		paths, err := WriteTarget(dir, r)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("отчёт цели %s: %w", r.Target.NormalizedURL, err))
+			if summary != nil {
+				summary.Limitations = append(summary.Limitations, fmt.Sprintf("не удалось записать отчёт цели %s: %v", r.Target.NormalizedURL, err))
+			}
+			continue
+		}
+		if logf != nil {
+			logf("[отчёт] %s -> %v", r.Target.NormalizedURL, paths)
+		}
+	}
+	if withSummary && summary != nil {
+		paths, err := WriteSummary(dir, *summary)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("сводный отчёт: %w", err))
+		} else if logf != nil {
+			logf("[сводка] %v", paths)
+		}
+	}
+	return errs
 }
 
 func cell(s string) string {

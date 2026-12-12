@@ -107,18 +107,34 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 		oc = &onlineClient{o: opts, cache: openCache(opts.CachePath)}
 	}
 
-	seen := map[string]bool{} // (CVE, product, version, port)
+	// Политика источников (онлайн приоритетнее оффлайн): при успешном онлайн-запросе по (product, version) запись онлайн-источника
+	// (NVD/OSV) ЗАМЕНЯЕТ оффлайн-запись той же CVE (оценки в NVD актуализируются; каталог — снимок). CVE, найденные только в
+	// оффлайн-каталоге, сохраняются с пометкой в ограничениях. Если онлайн недоступен — используется только оффлайн-каталог.
+	// CVE без оценки CVSS v3.1 сохраняются как есть (без выдуманного CVSS) — см. buildFinding.
+	seen := map[string]int{} // (CVE, product, version, port) → индекс в matches
 	var matches []match
-	push := func(m match) {
-		k := fmt.Sprintf("%s|%s|%s|%d", m.e.CVE, m.cand.Product, m.cand.Ver.String(), m.cand.Port)
-		if seen[k] || m.e.CVE == "" || m.e.CVSS <= 0 || m.e.Vector == "" {
-			return // T3: нет CVE/оценки — находка не создаётся
+	var scoreDiffs []string
+	push := func(m match, online bool) {
+		if m.e.CVE == "" {
+			return // без идентификатора CVE находка не создаётся
 		}
-		seen[k] = true
+		k := fmt.Sprintf("%s|%s|%s|%d", m.e.CVE, m.cand.Product, m.cand.Ver.String(), m.cand.Port)
+		if i, ok := seen[k]; ok {
+			old := matches[i]
+			if online && old.e.Source != m.e.Source && (old.e.Source == "" || old.e.Source == SourceOffline) {
+				if old.e.CVSS != m.e.CVSS || old.e.Vector != m.e.Vector {
+					scoreDiffs = append(scoreDiffs, fmt.Sprintf("%s %s %s: оффлайн %s → онлайн %s", DisplayName(m.cand.Product), m.cand.Version, m.e.CVE, scoreText(old.e), scoreText(m.e)))
+				}
+				m.rng, m.branch = old.rng, old.branch
+				matches[i] = m
+			}
+			return
+		}
+		seen[k] = len(matches)
 		matches = append(matches, m)
 	}
 	memo := map[string]*onlineResult{} // product|version → результат онлайн-запроса (один раз на анализ)
-	var onlineFailed, onlineSkipped, onlineNotes, ambiguous, preSkipped, impreciseSkipped []string
+	var onlineFailed, onlineSkipped, onlineNotes, ambiguous, preSkipped, impreciseSkipped, offlineOnly []string
 	noted := map[string]bool{}
 	addOnce := func(list *[]string, s string) {
 		if !noted[s] {
@@ -130,7 +146,7 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 		label := DisplayName(c.Product) + " " + c.Version
 		ms, amb := offlineMatches(c)
 		for _, m := range ms {
-			push(m)
+			push(m, false)
 		}
 		if len(amb) > 0 {
 			addOnce(&ambiguous, fmt.Sprintf("%s: %s", label, strings.Join(amb, ", ")))
@@ -168,8 +184,15 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 		for _, n := range r.notes {
 			addOnce(&onlineNotes, n)
 		}
+		onlineIDs := map[string]bool{}
 		for _, e := range r.entries {
-			push(match{e: e, cand: c})
+			onlineIDs[e.CVE] = true
+			push(match{e: e, cand: c}, true)
+		}
+		for _, m := range ms {
+			if !onlineIDs[m.e.CVE] {
+				addOnce(&offlineOnly, fmt.Sprintf("%s %s", label, m.e.CVE))
+			}
 		}
 	}
 	if len(ambiguous) > 0 {
@@ -190,6 +213,12 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 			res.Partial = true
 			res.Limitations = append(res.Limitations, "онлайн-запросы CVE пропущены из-за исчерпания времени/отмены, использован только оффлайн-каталог: "+strings.Join(onlineSkipped, ", "))
 		}
+		if len(scoreDiffs) > 0 {
+			res.Limitations = append(res.Limitations, "оценки CVSS онлайн-источника (актуальнее) заменили оффлайн-каталог: "+limitList(scoreDiffs, 8))
+		}
+		if len(offlineOnly) > 0 {
+			res.Limitations = append(res.Limitations, "CVE только из оффлайн-каталога (онлайн-источник не вернул их для этой версии; оценка и применимость не подтверждены онлайн): "+limitList(offlineOnly, 10))
+		}
 		res.Limitations = append(res.Limitations, onlineNotes...)
 	} else {
 		res.Limitations = append(res.Limitations, fmt.Sprintf(
@@ -203,8 +232,11 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 	}
 	sort.SliceStable(res.Findings, func(i, j int) bool {
 		a, b := res.Findings[i], res.Findings[j]
-		if *a.CVSSv31 != *b.CVSSv31 {
-			return *a.CVSSv31 > *b.CVSSv31
+		if sa, sb := scoreOf(a), scoreOf(b); sa != sb {
+			return sa > sb
+		}
+		if wa, wb := a.Severity.Weight(), b.Severity.Weight(); wa != wb {
+			return wa > wb // CVE без оценки сортируются по условной критичности, а не как «0.0»
 		}
 		if a.CVE[0] != b.CVE[0] {
 			return a.CVE[0] < b.CVE[0]
@@ -212,6 +244,24 @@ func Analyze(ctx context.Context, rep model.TargetReport, opts Options) Result {
 		return a.Port < b.Port
 	})
 	return res
+}
+
+// scoreOf — числовая оценка находки для сортировки (0 для CVE без оценки).
+func scoreOf(f model.Finding) float64 {
+	if f.CVSSv31 == nil {
+		return 0
+	}
+	return *f.CVSSv31
+}
+
+func scoreText(e Entry) string {
+	switch {
+	case e.scored():
+		return fmt.Sprintf("%.1f", e.CVSS)
+	case e.Vector != "":
+		return "0.0 (None)"
+	}
+	return "без оценки"
 }
 
 func sourceLabel(e Entry) string {
@@ -296,6 +346,9 @@ func buildFinding(rep model.TargetReport, g *group, now time.Time) model.Finding
 		port = rep.Target.TargetPort
 	}
 	sev := SeverityFromCVSS(score)
+	if !e.scored() && !(e.Vector != "" && !e.Unscored) {
+		sev = UnscoredSeverity // оценки нет: критичность условная, см. UnscoredSeverity
+	}
 	ranges := "определён сервером источника по CPE-соответствию версии"
 	if len(e.Affected) > 0 {
 		ranges = strings.Join(e.Affected, " ИЛИ ")
@@ -307,12 +360,22 @@ func buildFinding(rep model.TargetReport, g *group, now time.Time) model.Finding
 	desc += " Версия определена пассивно (баннер, заголовок, HTML или страница ошибки) и сопоставлена с записью CVE; уязвимость активно не проверялась и не подтверждена."
 
 	rationale := fmt.Sprintf("CVSS v3.1 %.1f (%s) → %s по шкале CVSS; статус potential: версия получена пассивно, эксплуатация не проверялась, возможен бэкпорт исправления.", score, sourceLabel(e), sev)
+	switch {
+	case e.scored():
+	case e.Vector != "" && !e.Unscored: // опубликовано 0.0
+		rationale = fmt.Sprintf("%s: CVSS v3.1 опубликован как 0.0 (None) → «Инфо» по шкале CVSS. CVE сохранена, так как версия попадает в затронутый диапазон; оценку следует перепроверить вручную (возможна неполная публикация). Статус potential.", sourceLabel(e))
+	default:
+		rationale = fmt.Sprintf("%s: оценка CVSS v3.1 не опубликована, поэтому числовой CVSS не указывается и не выдумывается. Критичность «%s» назначена условно (консервативно): известная CVE при версии из баннера; требуется ручная оценка по описанию CVE. Статус potential: эксплуатация не проверялась, возможен бэкпорт.", sourceLabel(e), sev)
+	}
+	if e.ScoreNote != "" {
+		rationale += " Примечание источника: " + e.ScoreNote + "."
+	}
 	if e.Note != "" {
 		rationale += " Условие: " + e.Note
 	}
 
 	evidence := fmt.Sprintf("Обнаружено: %s %s (%s). Источники: %s. Затронутый диапазон версий: %s. Вектор: %s. Источник оценки: %s. Ссылка: %s",
-		name, c.Version, portsLabel(ports), strings.Join(evs, "; "), ranges, e.Vector, sourceLabel(e), NVDURL(e.CVE))
+		name, c.Version, portsLabel(ports), strings.Join(evs, "; "), ranges, vectorText(e), sourceLabel(e), NVDURL(e.CVE))
 	if branch {
 		evidence += fmt.Sprintf(". Версия указана неполностью (%s): диапазон %s покрывает всю ветку %s.x, поэтому вывод не зависит от недостающих компонентов", c.Version, rng, c.Version)
 	}
@@ -340,7 +403,6 @@ func buildFinding(rep model.TargetReport, g *group, now time.Time) model.Finding
 		Severity:          sev,
 		SeverityRationale: rationale,
 		CVE:               []string{e.CVE},
-		CVSSv31:           &score,
 		CVSSVector:        e.Vector,
 		CVSSSource:        sourceLabel(e),
 		Evidence:          evidence,
@@ -349,8 +411,19 @@ func buildFinding(rep model.TargetReport, g *group, now time.Time) model.Finding
 		Category:          "cve",
 		ObservedAt:        now,
 	}
+	if e.scored() || (e.Vector != "" && !e.Unscored) {
+		f.CVSSv31 = &score // реальная опубликованная оценка (в т.ч. 0.0); для CVE без оценки поле остаётся пустым
+	}
 	f.ID = model.MakeID("CVE", rep.Target.NormalizedURL, c.Product, c.Ver.String(), strings.ToUpper(e.CVE))
 	return f
+}
+
+// vectorText — вектор для Evidence («не опубликован», если оценки нет).
+func vectorText(e Entry) string {
+	if e.Vector == "" {
+		return "не опубликован (оценка CVSS v3.1 отсутствует)"
+	}
+	return e.Vector
 }
 
 // lcFirst переводит первую букву в нижний регистр, если слово не аббревиатура.

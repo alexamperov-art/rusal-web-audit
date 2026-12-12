@@ -332,7 +332,7 @@ func TestTLSAuditRespectsRateLimiter(t *testing.T) {
 	srv := startTLSServer(t, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	start := time.Now()
 	// 3 соединения (основное + TLS 1.0 + TLS 1.1) при 10 rps => не быстрее ~200 мс
-	_ = TLSAudit{}.Run(context.Background(), mustTarget(t, srv.URL), Config{Timeout: 3 * time.Second, Limiter: ratelimit.New(10)})
+	_ = TLSAudit{}.Run(context.Background(), mustTarget(t, srv.URL), Config{Timeout: 3 * time.Second, Limiter: ratelimit.NewForTest(10)})
 	if d := time.Since(start); d < 180*time.Millisecond {
 		t.Errorf("handshake-пробы не ждут лимитер: %v", d)
 	}
