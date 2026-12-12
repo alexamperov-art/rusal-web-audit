@@ -396,3 +396,41 @@ func portOf2(t *testing.T, srv *httptest.Server) int {
 	p, _ := strconv.Atoi(ps)
 	return p
 }
+
+// Просроченный лист (2020–2021), подписанный сейчас действующим промежуточным УЦ (2026–2028 по меркам теста: «сейчас» ± 10 дней).
+// Находка о просроченном листе есть, находки о просроченном промежуточном или корневом сертификате нет.
+func TestTLSAuditExpiredLeafUnderValidIntermediateNoFalseChainFinding(t *testing.T) {
+	root := newTestCA(t)
+	withRoots(t, root)
+	ikey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Test Intermediate CA"},
+		NotBefore: time.Now().Add(-120 * time.Hour), NotAfter: time.Now().Add(120 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	ider, err := x509.CreateCertificate(rand.Reader, itmpl, root.cert, &ikey.PublicKey, root.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	icert, err := x509.ParseCertificate(ider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inter := &testCA{cert: icert, key: ikey}
+	nb := time.Date(2020, 7, 1, 0, 0, 0, 0, time.UTC)
+	na := time.Date(2021, 7, 1, 0, 0, 0, 0, time.UTC)
+	leaf := issueCert(t, certOpts{ips: loopback, nb: nb, na: na, ca: inter})
+	leaf.Certificate = append(leaf.Certificate, ider)
+	srv := startTLSServer(t, &tls.Config{Certificates: []tls.Certificate{leaf}})
+	res := runTLS(t, mustTarget(t, srv.URL))
+	expectFinding(t, res, "Сертификат TLS просрочен", model.SeverityHigh, portOf2(t, srv))
+	if f := findTitle(res, "Промежуточный сертификат"); f != nil {
+		t.Errorf("ложная находка о промежуточном сертификате: %s", f.Evidence)
+	}
+	if f := findTitle(res, "не доверенный"); f != nil {
+		t.Errorf("ложная находка о доверии: %s", f.Evidence)
+	}
+}

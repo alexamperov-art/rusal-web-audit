@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -54,11 +55,19 @@ func (f *scopedFetcher) client() *http.Client {
 
 // get выполняет GET и читает не более maxBody байт тела.
 func (f *scopedFetcher) get(ctx context.Context, rawURL string, maxBody int64) (*http.Response, []byte, error) {
+	return f.fetch(ctx, http.MethodGet, rawURL, maxBody)
+}
+
+// fetch выполняет GET или HEAD (другие методы запрещены: модули строго пассивны) и читает не более maxBody байт тела.
+func (f *scopedFetcher) fetch(ctx context.Context, method, rawURL string, maxBody int64) (*http.Response, []byte, error) {
+	if method != http.MethodGet && method != http.MethodHead {
+		return nil, nil, fmt.Errorf("метод %s запрещён: допустимы только GET и HEAD", method)
+	}
 	do := func() (*http.Response, error) {
 		if err := f.cfg.Wait(ctx); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
 		if err != nil {
 			return nil, err
 		}

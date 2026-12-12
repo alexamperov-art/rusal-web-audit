@@ -112,7 +112,7 @@ func (HTTPBaseline) Run(ctx context.Context, target model.Target, cfg Config) (r
 
 	if insecureRetry {
 		res.Status = model.CheckPartial
-		res.Limitation = "сертификат не прошёл проверку, заголовки получены с отключённой проверкой; детали — отдельный TLS-модуль (не реализован)"
+		res.Limitation = "сертификат не прошёл проверку, заголовки получены с отключённой проверкой; подробная проверка сертификата и протокола выполняется модулем tls_audit"
 	}
 	if blockedRedirect != "" {
 		res.Status = model.CheckPartial

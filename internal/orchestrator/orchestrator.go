@@ -518,6 +518,13 @@ func BuildSummary(reports []model.TargetReport, sourceFile string, pf model.Port
 	if pf.Mode == "" {
 		pf.Mode = model.PortModeURLOnly
 	}
+	for _, r := range reports {
+		for _, p := range r.Target.AllowedPorts {
+			if p != r.Target.TargetPort {
+				pf.CSVPorts = true
+			}
+		}
+	}
 	s := model.SummaryReport{
 		GeneratedAt:             time.Now().UTC(),
 		SourceFile:              sourceFile,

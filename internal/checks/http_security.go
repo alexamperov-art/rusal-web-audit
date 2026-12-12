@@ -98,7 +98,7 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 		return res
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, zapMaxBody)) // тело нужно пассивным правилам zap_rules.go (0 доп. запросов)
 
 	lim := func(s string) {
 		res.Status = model.CheckPartial
@@ -163,14 +163,14 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 				Evidence:          mkEv("Content-Type: " + ct + "; заголовок Content-Security-Policy в ответе отсутствует"),
 				Recommendation:    "Добавить Content-Security-Policy (например, default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'self') и вводить её сначала в режиме Report-Only.",
 			})
-		} else if weak, dir := cspAllowsUnsafe(csp); weak {
+		} else if issues, sev, dir := cspWeakness(csp); len(issues) > 0 {
 			add(model.Finding{
 				Component: hcomp, Title: "Ослабленная политика Content-Security-Policy",
-				Description: "В директиве " + dir + " одновременно разрешены 'unsafe-inline' и 'unsafe-eval' и нет nonce/hash/'strict-dynamic': политика практически не защищает от внедрения скриптов.",
-				Status:      model.StatusConfirmed, Severity: model.SeverityLow,
-				SeverityRationale: "Политика присутствует, но не ограничивает выполнение встроенных скриптов и eval. CVSS не присваивается (нет CVE).",
-				Evidence:          mkEv("Content-Security-Policy: " + csp),
-				Recommendation:    "Убрать 'unsafe-inline' и 'unsafe-eval' из script-src, использовать nonce или hash для необходимых встроенных скриптов.",
+				Description: "Директива " + dir + " ослабляет защиту от внедрения скриптов: " + strings.Join(issues, "; ") + ". (Аналог правила OWASP ZAP 10055.)",
+				Status:      model.StatusConfirmed, Severity: sev,
+				SeverityRationale: "Политика присутствует, но не ограничивает " + map[bool]string{true: "источники скриптов (любой хост/схема) — medium", false: "встроенные скрипты и/или eval — low"}[sev == model.SeverityMedium] + ". CVSS не присваивается (нет CVE).",
+				Evidence:          mkEv("Content-Security-Policy: " + clipBasis(csp, 400)),
+				Recommendation:    "Убрать 'unsafe-inline', 'unsafe-eval' и источники-шаблоны (*, http:, https:, data:) из " + dir + "; перечислить конкретные хосты, для встроенных скриптов использовать nonce или hash ('strict-dynamic').",
 			})
 		}
 		rp := strings.TrimSpace(resp.Header.Get("Referrer-Policy"))
@@ -205,6 +205,15 @@ func (HTTPSecurity) Run(ctx context.Context, target model.Target, cfg Config) (r
 			})
 		}
 	}
+	// ---- Пассивные правила в стиле OWASP ZAP (zap_rules.go) — по уже полученному ответу ----
+	for _, h := range zapPassiveRules(resp, body, final, isHTML) {
+		add(model.Finding{
+			Component: "Passive rules (ZAP-style)", Title: h.title, Description: h.description,
+			Status: model.StatusConfirmed, Severity: h.severity, SeverityRationale: h.rationale,
+			Evidence: mkEv(h.evidence + " [" + h.rule + "]"), Recommendation: h.rec,
+		})
+	}
+
 	if finalScheme == "https" {
 		if hsts := resp.Header.Get("Strict-Transport-Security"); hsts != "" {
 			if m := hstsMaxAgeRe.FindStringSubmatch(hsts); m != nil {
@@ -382,41 +391,6 @@ corsDone:
 		}
 	}
 	return res
-}
-
-// cspAllowsUnsafe: в script-src (или, если его нет, в default-src) одновременно 'unsafe-inline' и
-// 'unsafe-eval' без nonce/hash/'strict-dynamic' (они нейтрализуют unsafe-inline в браузерах).
-func cspAllowsUnsafe(csp string) (bool, string) {
-	dirs := map[string][]string{}
-	for _, d := range strings.Split(csp, ";") {
-		f := strings.Fields(strings.ToLower(strings.TrimSpace(d)))
-		if len(f) == 0 {
-			continue
-		}
-		if _, dup := dirs[f[0]]; !dup {
-			dirs[f[0]] = f[1:]
-		}
-	}
-	name := "script-src"
-	src, ok := dirs[name]
-	if !ok {
-		name = "default-src"
-		if src, ok = dirs[name]; !ok {
-			return false, ""
-		}
-	}
-	var inline, eval, neutral bool
-	for _, tok := range src {
-		switch {
-		case tok == "'unsafe-inline'":
-			inline = true
-		case tok == "'unsafe-eval'":
-			eval = true
-		case tok == "'strict-dynamic'" || strings.HasPrefix(tok, "'nonce-") || strings.HasPrefix(tok, "'sha256-") || strings.HasPrefix(tok, "'sha384-") || strings.HasPrefix(tok, "'sha512-"):
-			neutral = true
-		}
-	}
-	return inline && eval && !neutral, name
 }
 
 type setCookie struct {

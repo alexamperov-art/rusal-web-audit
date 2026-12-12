@@ -116,6 +116,8 @@ type PortFilter struct {
 	Mode  string `json:"mode"`  // "url_only" | "custom"
 	Ports []int  `json:"ports"` // пусто для url_only
 	Raw   string `json:"raw"`   // исходная строка флага
+	// CSVPorts: у части целей порты заданы в файле (http_port, https_port, extra_port) и отличаются от порта URL.
+	CSVPorts bool `json:"csv_ports,omitempty"`
 }
 
 const (
@@ -181,6 +183,7 @@ const (
 	ComponentFromHTMLMeta  = "html-meta"
 	ComponentFromHTMLAsset = "html-asset"
 	ComponentFromErrorPage = "error-page"
+	ComponentFromTemplate  = "template" // извлечено пассивным шаблоном template_audit
 )
 
 // Статусы выполнения модуля проверки.

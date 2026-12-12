@@ -1,0 +1,34 @@
+{
+  "id": "graphql-ide",
+  "name": "Открыта IDE GraphQL (GraphiQL / Playground)",
+  "severity": "low",
+  "category": "misconfig",
+  "description": "По пути /graphql отдаётся интерактивная IDE GraphQL: она упрощает исследование схемы API. Интроспекция и запросы не выполнялись (только пассивный GET).",
+  "recommendation": "Отключить GraphiQL/Playground в production и закрыть интроспекцию, если API не публичный.",
+  "cwe": "CWE-200",
+  "severity_rationale": "Подтверждено характерными маркерами IDE в HTML-ответе. Возможность интроспекции не проверялась.",
+  "method": "GET",
+  "paths": [
+    "graphql"
+  ],
+  "matchers": [
+    {
+      "type": "header",
+      "values": [
+        "Content-Type: text/html"
+      ],
+      "case_insensitive": true
+    },
+    {
+      "type": "regex",
+      "part": "body",
+      "values": [
+        "graphiql(\\.min)?\\.(js|css)",
+        "id=[\"']graphiql[\"']",
+        "GraphQL Playground",
+        "graphql-playground"
+      ],
+      "case_insensitive": true
+    }
+  ]
+}

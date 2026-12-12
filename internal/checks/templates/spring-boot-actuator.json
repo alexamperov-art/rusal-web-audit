@@ -1,0 +1,108 @@
+[
+  {
+    "id": "spring-boot-actuator-info",
+    "name": "Открыт эндпоинт Spring Boot Actuator /actuator/info",
+    "severity": "low",
+    "category": "exposure",
+    "description": "Эндпоинт Actuator /actuator/info доступен без аутентификации и раскрывает сведения о сборке приложения (версия, артефакт, git-коммит).",
+    "recommendation": "Ограничить management-эндпоинты: management.endpoints.web.exposure.include только нужными, вынести на отдельный порт/интерфейс и закрыть аутентификацией (Spring Security).",
+    "cwe": "CWE-200",
+    "severity_rationale": "Подтверждено содержимым (JSON Actuator с ключами build/app/git). Раскрытие сведений о сборке облегчает поиск уязвимостей, но само по себе не даёт доступа.",
+    "method": "GET",
+    "paths": [
+      "actuator/info"
+    ],
+    "matchers": [
+      {
+        "type": "header",
+        "values": [
+          "Content-Type: json"
+        ],
+        "case_insensitive": true
+      },
+      {
+        "type": "regex",
+        "part": "body",
+        "values": [
+          "^\\s*\\{"
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "\"build\"",
+          "\"app\"",
+          "\"git\""
+        ]
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "<!doctype html",
+          "<html"
+        ],
+        "negative": true,
+        "case_insensitive": true
+      }
+    ],
+    "extractors": [
+      {
+        "type": "regex",
+        "part": "body",
+        "pattern": "\"spring-boot\"\\s*:\\s*\\{[^{}]*\"version\"\\s*:\\s*\"v?(\\d+\\.\\d+\\.\\d+)\"",
+        "product": "Spring Boot",
+        "version_group": 1
+      },
+      {
+        "type": "regex",
+        "part": "body",
+        "pattern": "\"build\"\\s*:\\s*\\{[^{}]*\"version\"\\s*:\\s*\"v?(\\d+\\.\\d+(?:\\.\\d+)?)\"",
+        "version_group": 1
+      }
+    ]
+  },
+  {
+    "id": "spring-boot-actuator-env",
+    "name": "Открыт эндпоинт Spring Boot Actuator /actuator/env",
+    "severity": "medium",
+    "category": "exposure",
+    "description": "Эндпоинт /actuator/env доступен без аутентификации и раскрывает конфигурацию приложения (источники свойств, профили, переменные окружения). Значения в отчёт не копируются.",
+    "recommendation": "Исключить env из management.endpoints.web.exposure.include, закрыть Actuator аутентификацией, проверить маскирование (management.endpoint.env.show-values=NEVER) и сменить секреты, если они могли быть раскрыты.",
+    "cwe": "CWE-215",
+    "severity_rationale": "Подтверждено структурой ответа Actuator (propertySources и activeProfiles). Конфигурация может содержать адреса внутренних систем и учётные данные (Spring маскирует часть значений).",
+    "method": "GET",
+    "paths": [
+      "actuator/env"
+    ],
+    "matchers": [
+      {
+        "type": "header",
+        "values": [
+          "Content-Type: json"
+        ],
+        "case_insensitive": true
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "\"propertySources\"",
+          "\"activeProfiles\""
+        ],
+        "condition": "and"
+      },
+      {
+        "type": "word",
+        "part": "body",
+        "values": [
+          "<!doctype html",
+          "<html"
+        ],
+        "negative": true,
+        "case_insensitive": true
+      }
+    ]
+  }
+]

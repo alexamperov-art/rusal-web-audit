@@ -131,5 +131,18 @@ func DefaultRegistry() *Registry {
 	r.MustRegister(HTTPSecurity{})
 	r.MustRegister(AuthAudit{})
 	r.MustRegister(ExposureAudit{})
+	r.MustRegister(TemplateAudit{})
 	return r
+}
+
+// Replace заменяет модуль с тем же именем (или добавляет, если его нет) — например, template_audit
+// с пользовательскими шаблонами из -templates-dir.
+func (r *Registry) Replace(c Check) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := c.Name()
+	if _, ok := r.byName[n]; !ok {
+		r.order = append(r.order, n)
+	}
+	r.byName[n] = c
 }

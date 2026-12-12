@@ -49,6 +49,7 @@ var displayNames = map[string]string{
 	"ckeditor": "CKEditor", "swagger_ui": "Swagger UI", "vue": "Vue.js", "react": "React", "jenkins": "Jenkins",
 	"grafana": "Grafana", "wordpress": "WordPress", "drupal": "Drupal", "joomla": "Joomla", "mediawiki": "MediaWiki",
 	"typo3": "TYPO3", "ghost": "Ghost", "squid": "Squid", "varnish": "Varnish", "jetty": "Jetty",
+	"spring_boot": "Spring Boot", "golang": "Go", "prometheus": "Prometheus",
 }
 
 // componentProducts — отображаемое имя пассивно найденного компонента (model.ComponentInfo.Product,
@@ -61,6 +62,8 @@ var componentProducts = map[string]string{
 	"typo3": "typo3", "ghost": "ghost", "squid": "squid", "varnish": "varnish", "jetty": "jetty",
 	"nginx": "nginx", "apache http server": "apache_http_server", "apache tomcat": "tomcat",
 	"asp.net": "asp.net", "asp.net mvc": "asp.net_mvc",
+	// компоненты из шаблонов template_audit
+	"spring boot": "spring_boot", "go": "golang", "prometheus": "prometheus",
 }
 
 // componentProduct возвращает каноничное имя продукта для отображаемого имени компонента.

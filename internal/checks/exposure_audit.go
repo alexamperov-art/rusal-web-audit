@@ -313,6 +313,17 @@ var exposureProbes = []exposureProbe{
 	{"metrics", validateMetrics},
 }
 
+// Сигнатуры трассировок стека (аналог OWASP ZAP 10023/90022): строгие, многострочные, чтобы слово
+// «panic» или «Exception» в обычном тексте не давало ложных срабатываний.
+var (
+	goPanicRe     = regexp.MustCompile(`(?m)^panic: .+`)
+	goGoroutineRe = regexp.MustCompile(`(?m)^goroutine \d+ \[running\]:`)
+	javaExcRe     = regexp.MustCompile(`(?m)^(?:Exception in thread "[^"]*" )?(?:[a-z][\w$]*\.)+[A-Z][\w$]*(?:Exception|Error)(?::|\s*$)`)
+	javaFrameRe   = regexp.MustCompile(`(?m)^\s*at (?:[\w$]+\.)+[\w$<>]+\([\w$]+\.(?:java|kt|scala|groovy):\d+\)`)
+	simpleTagRe   = regexp.MustCompile(`</?(?:b|strong|i|br|font)\b[^>]{0,40}>`)
+	phpFatalRe    = regexp.MustCompile(`(?:PHP )?Fatal error:\s.{1,400}? in \S+\.php(?::\d+| on line \d+)`)
+)
+
 // debugSignature — строгие сигнатуры страниц отладки/трассировки стека.
 func debugSignature(body []byte) string {
 	s := html.UnescapeString(string(body))
@@ -325,6 +336,12 @@ func debugSignature(body []byte) string {
 		return "Django DEBUG = True"
 	case strings.Contains(s, "Traceback (most recent call last):"):
 		return "Python Traceback"
+	case goPanicRe.MatchString(s) && goGoroutineRe.MatchString(s):
+		return "Go panic (stack trace)"
+	case javaExcRe.MatchString(s) && len(javaFrameRe.FindAllStringIndex(s, 3)) >= 2:
+		return "Java stack trace"
+	case phpFatalRe.MatchString(simpleTagRe.ReplaceAllString(s, "")):
+		return "PHP Fatal error"
 	case strings.Contains(s, "Detailed Error Information") && strings.Contains(s, "Error Code") && (strings.Contains(s, "Module") || strings.Contains(s, "Notification")):
 		return "IIS Detailed Errors"
 	}

@@ -58,16 +58,28 @@ func run(args []string) int {
 		checksFlag  = fs.String("checks", "", "модули через запятую (например «http_baseline,tls_audit»); пусто = все (см. -list-checks)")
 		webFlag     = fs.String("web", "", "запустить встроенный Web UI на адресе, например 127.0.0.1:8080 («:8080» = 127.0.0.1:8080); пусто = обычный CLI-режим")
 		webToken    = fs.String("web-token", "", "токен доступа к Web UI (Bearer или пароль Basic); обязателен с -web-allow-remote, не короче 16 символов; лучше передавать через переменную окружения AUDIT_WEB_TOKEN (флаг виден в списке процессов)")
+		tplDir      = fs.String("templates-dir", "", "каталог с дополнительными пользовательскими JSON-шаблонами модуля template_audit (*.json; только GET/HEAD, пути внутри префикса цели); ошибка в шаблоне — код 2")
 		webRemote   = fs.Bool("web-allow-remote", false, "разрешить -web на non-loopback адресе (0.0.0.0, IP сети); по умолчанию запрещено")
 	)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	reg := checks.DefaultRegistry()
+	tpl, err := checks.NewTemplateAudit(*tplDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ошибка в -templates-dir:", err)
+		return 2
+	}
+	reg.Replace(tpl)
+	fullReg := reg
 	if *listFlag {
 		fmt.Println("Зарегистрированные модули проверок:")
 		for _, n := range reg.Names() {
 			fmt.Println("  -", n)
+		}
+		fmt.Printf("Шаблоны template_audit (%d):\n", len(tpl.Templates()))
+		for _, t := range tpl.Templates() {
+			fmt.Printf("  - %s [%s/%s] %s %v\n", t.ID, t.Category, t.Severity, t.Method, t.Paths)
 		}
 		fmt.Println("Стадии пост-обработки:")
 		fmt.Println("  -", cve.Module, "(включена по умолчанию, флаг -cve)")
@@ -94,7 +106,7 @@ func run(args []string) int {
 		if token == "" {
 			token = os.Getenv("AUDIT_WEB_TOKEN")
 		}
-		return runWeb(webParams{addr: *webFlag, allowRemote: *webRemote, token: token, out: *outFlag, timeout: *timeoutFlag,
+		return runWeb(webParams{registry: fullReg, addr: *webFlag, allowRemote: *webRemote, token: token, out: *outFlag, timeout: *timeoutFlag,
 			concurrency: *concFlag, caFile: *caFile, cveCache: *cveCache, checks: checkNames,
 			hasTargets: *urlFlag != "" || *targetsFlag != ""})
 	}
@@ -231,6 +243,7 @@ func run(args []string) int {
 }
 
 type webParams struct {
+	registry    *checks.Registry
 	addr        string
 	allowRemote bool
 	token       string
@@ -280,7 +293,7 @@ func runWeb(p webParams) int {
 		return 1
 	}
 	mgr, err := web.NewRunManager(web.ManagerOptions{
-		OutDir: p.out, DefaultChecks: p.checks, RootCAs: rootCAs, CAFile: p.caFile,
+		OutDir: p.out, Registry: p.registry, DefaultChecks: p.checks, RootCAs: rootCAs, CAFile: p.caFile,
 		RequestTimeout: p.timeout, Concurrency: p.concurrency,
 		CVE:      cve.Options{CachePath: p.cveCache},
 		SelfAddr: ln.Addr().String(), Logf: logf,

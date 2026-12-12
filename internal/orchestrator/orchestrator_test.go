@@ -60,7 +60,9 @@ func TestBatchIntegration(t *testing.T) {
 		t.Fatalf("цели=%d ошибки=%d", len(tl), len(loadErrs))
 	}
 
-	cfg := Config{RequestTimeout: 2 * time.Second, RPS: 100, Concurrency: 2, PortFilter: pf}
+	// Все три цели — на 127.0.0.1, а лимитер общий на хост и ограничен 2 rps: запросов на цель теперь
+	// больше (template_audit), поэтому бюджет модулей увеличен, чтобы тест не зависел от очереди лимитера.
+	cfg := Config{RequestTimeout: 5 * time.Second, RPS: 100, Concurrency: 2, PortFilter: pf}
 	reports, summary := RunBatch(context.Background(), tl, list, cfg)
 	if len(reports) != 3 {
 		t.Fatalf("отчётов %d", len(reports))

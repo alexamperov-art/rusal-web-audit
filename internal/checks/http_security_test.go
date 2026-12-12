@@ -82,8 +82,14 @@ func TestHTTPSecurityCSPAndReferrerVariants(t *testing.T) {
 	}{
 		{"weak", "default-src 'self' 'unsafe-inline' 'unsafe-eval'", "no-referrer", true, false},
 		{"weak script-src", "script-src 'unsafe-inline' 'unsafe-eval' https:", "no-referrer", true, false},
-		{"nonce neutralizes", "script-src 'nonce-abc' 'unsafe-inline' 'unsafe-eval'", "no-referrer", false, false},
-		{"only inline", "script-src 'self' 'unsafe-inline'", "no-referrer", false, false},
+		{"nonce neutralizes inline", "script-src 'nonce-abc' 'unsafe-inline'", "no-referrer", false, false},
+		{"hash neutralizes inline", "script-src 'self' 'sha256-abc=' 'unsafe-inline'", "no-referrer", false, false},
+		{"eval not neutralized by nonce", "script-src 'nonce-abc' 'unsafe-eval'", "no-referrer", true, false},
+		{"only inline", "script-src 'self' 'unsafe-inline'", "no-referrer", true, false},
+		{"wildcard script-src", "script-src *", "no-referrer", true, false},
+		{"https: scheme wildcard", "default-src 'self' https:", "no-referrer", true, false},
+		{"strict-dynamic neutralizes wildcard", "script-src 'nonce-a' 'strict-dynamic' https: 'unsafe-inline'", "no-referrer", false, false},
+		{"wildcard only in img-src", "default-src 'self'; img-src *", "no-referrer", false, false},
 		{"strict", "default-src 'self'", "no-referrer", false, false},
 		{"unsafe-url", "default-src 'self'", "unsafe-url", false, true},
 	}

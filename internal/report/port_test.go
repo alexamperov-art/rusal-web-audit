@@ -41,3 +41,21 @@ func TestMarkdownAndHTMLShowFindingPort(t *testing.T) {
 		t.Error("в HTML нет порта")
 	}
 }
+
+func TestPortFilterText(t *testing.T) {
+	url := portFilterText(model.PortFilter{Mode: model.PortModeURLOnly})
+	if strings.Contains(url, "url_only") || strings.Contains(url, "только") || !strings.Contains(url, "порт из URL") {
+		t.Errorf("url: %q", url)
+	}
+	csv := portFilterText(model.PortFilter{Mode: model.PortModeURLOnly, CSVPorts: true})
+	if !strings.Contains(csv, "списка целей") || strings.Contains(csv, "url_only") {
+		t.Errorf("csv: %q", csv)
+	}
+	if c := portFilterText(model.PortFilter{Mode: model.PortModeCustom, Raw: "80,443", Ports: []int{80, 443}}); !strings.Contains(c, "80,443") {
+		t.Errorf("custom: %q", c)
+	}
+	sum := model.SummaryReport{GeneratedAt: time.Now(), PortFilter: model.PortFilter{Mode: model.PortModeURLOnly, CSVPorts: true}}
+	if md := SummaryMarkdown(sum); !strings.Contains(md, "списка целей") {
+		t.Errorf("в сводном Markdown нет текста про порты из списка:\n%s", md)
+	}
+}
